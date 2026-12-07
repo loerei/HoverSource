@@ -912,3 +912,245 @@ describe("InspectorAdapter - Shortcut Footer Sync & Scroll Modifiers", () => {
     expect(mockController.drawHighlight).toHaveBeenLastCalledWith(el2, false);
   });
 });
+
+describe("InspectorAdapter - Layer Picker pointer-events: none Integration", () => {
+  it("inserts a visible pointer-events: none child at layerStack[1] while preserving topHit at layerStack[0] and allows Alt+Shift+Scroll selection", () => {
+    const wheelListeners: Array<(e: WheelEvent) => void> = [];
+    vi.stubGlobal("window", {
+      addEventListener: vi.fn((type: string, cb: any) => {
+        if (type === "wheel") wheelListeners.push(cb);
+      }),
+      removeEventListener: vi.fn(),
+    });
+
+    const gamePathBadge: any = {
+      tagName: "DIV",
+      className: "game-path",
+      classList: { contains: () => false, [Symbol.iterator]: function* () {} },
+      parentElement: null,
+      children: [],
+      getBoundingClientRect: () => ({
+        left: 10,
+        top: 60,
+        right: 90,
+        bottom: 80,
+        width: 80,
+        height: 20,
+      }),
+      __style: {
+        pointerEvents: "none",
+        display: "block",
+        visibility: "visible",
+        opacity: "1",
+      },
+    };
+    const gameCard: any = {
+      tagName: "DIV",
+      className: "game-card",
+      classList: { contains: () => false, [Symbol.iterator]: function* () {} },
+      parentElement: null,
+      children: [gamePathBadge],
+      getBoundingClientRect: () => ({
+        left: 0,
+        top: 0,
+        right: 100,
+        bottom: 100,
+        width: 100,
+        height: 100,
+      }),
+      __style: {
+        pointerEvents: "auto",
+        display: "block",
+        visibility: "visible",
+        opacity: "1",
+      },
+    };
+    gamePathBadge.parentElement = gameCard;
+
+    vi.stubGlobal("getComputedStyle", (el: any) => el.__style);
+    vi.stubGlobal("document", {
+      body: {},
+      documentElement: {},
+      elementsFromPoint: () => [gameCard],
+    });
+
+    const mockController = {
+      getConfig: () => ({
+        layerPickerEnabled: true,
+        layerPickerScroll: { altKey: true, shiftKey: true, ctrlKey: false, metaKey: false },
+      }),
+      isUIVisible: () => true,
+      drawHighlight: vi.fn(),
+      drawParentHighlight: vi.fn(),
+      clearParentHighlights: vi.fn(),
+      drawTooltip: vi.fn(),
+      clear: vi.fn(),
+      setFreezeMode: vi.fn(),
+      shadowHost: null,
+    } as any;
+
+    const adapter = new InspectorAdapter();
+    adapter.activate(mockController);
+
+    adapter.onPointerOver({ clientX: 20, clientY: 70 } as any, gameCard);
+    expect(adapter["layerStack"]).toEqual([gameCard, gamePathBadge]);
+    expect(mockController.drawHighlight).toHaveBeenLastCalledWith(gameCard, false);
+
+    const wheelCb = wheelListeners[wheelListeners.length - 1];
+    wheelCb({
+      altKey: true,
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      deltaY: 100,
+      clientX: 20,
+      clientY: 70,
+      preventDefault: vi.fn(),
+      stopImmediatePropagation: vi.fn(),
+    } as any);
+
+    expect(mockController.drawHighlight).toHaveBeenLastCalledWith(gamePathBadge, false);
+  });
+
+  it("refreshes layerStack on pointermove into pointer-events: none child, supports Alt+Shift+Scroll, skips when frozen, and cleans up on deactivate", () => {
+    vi.useFakeTimers();
+    const wheelListeners: Array<(e: WheelEvent) => void> = [];
+    vi.stubGlobal("window", {
+      addEventListener: vi.fn((type: string, cb: any) => {
+        if (type === "wheel") wheelListeners.push(cb);
+      }),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+
+    const gamePathBadge: any = {
+      tagName: "DIV",
+      className: "game-path",
+      classList: { contains: () => false, [Symbol.iterator]: function* () {} },
+      parentElement: null,
+      children: [],
+      getBoundingClientRect: () => ({
+        left: 10,
+        top: 60,
+        right: 90,
+        bottom: 80,
+        width: 80,
+        height: 20,
+      }),
+      __style: {
+        pointerEvents: "none",
+        display: "block",
+        visibility: "visible",
+        opacity: "1",
+      },
+    };
+    const gameCard: any = {
+      tagName: "DIV",
+      className: "game-card",
+      classList: { contains: () => false, [Symbol.iterator]: function* () {} },
+      parentElement: null,
+      children: [gamePathBadge],
+      getBoundingClientRect: () => ({
+        left: 0,
+        top: 0,
+        right: 100,
+        bottom: 100,
+        width: 100,
+        height: 100,
+      }),
+      __style: {
+        pointerEvents: "auto",
+        display: "block",
+        visibility: "visible",
+        opacity: "1",
+      },
+    };
+    gamePathBadge.parentElement = gameCard;
+
+    vi.stubGlobal("getComputedStyle", (el: any) => el.__style);
+    vi.stubGlobal("document", {
+      body: {},
+      documentElement: {},
+      elementsFromPoint: () => [gameCard],
+    });
+
+    const mockTooltipBox = {
+      querySelectorAll: vi.fn().mockReturnValue([]),
+    };
+    const drawTooltipSpy = vi.fn();
+    const mockController = {
+      getConfig: () => ({
+        layerPickerEnabled: true,
+        layerPickerScroll: { altKey: true, shiftKey: true, ctrlKey: false, metaKey: false },
+      }),
+      isUIVisible: () => true,
+      drawHighlight: vi.fn(),
+      drawParentHighlight: vi.fn(),
+      clearParentHighlights: vi.fn(),
+      drawTooltip: drawTooltipSpy,
+      clear: vi.fn(),
+      setFreezeMode: vi.fn(),
+      tooltipBox: mockTooltipBox,
+      shadowHost: null,
+    } as any;
+
+    const adapter = new InspectorAdapter();
+    adapter.activate(mockController);
+
+    // Hover gameCard outside gamePathBadge first
+    adapter.onPointerOver({ clientX: 20, clientY: 10 } as any, gameCard);
+    expect(adapter["layerStack"]).toEqual([gameCard]);
+
+    vi.advanceTimersByTime(50);
+    expect(adapter["currentSourceInfo"]).toBeTruthy();
+
+    // Move inside gamePathBadge without triggering a new pointerover
+    drawTooltipSpy.mockClear();
+    adapter.onPointerMove({ clientX: 20, clientY: 70 } as any);
+    expect(adapter["layerStack"]).toEqual([gameCard, gamePathBadge]);
+    expect(drawTooltipSpy).toHaveBeenCalled();
+    const renderedHtml = String(drawTooltipSpy.mock.calls[0][0]);
+    expect(renderedHtml).toContain("hs-layer-hint");
+
+    // Dispatch captured wheel listener to select gamePathBadge
+    const wheelCb = wheelListeners[wheelListeners.length - 1];
+    wheelCb({
+      altKey: true,
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      deltaY: 100,
+      clientX: 20,
+      clientY: 70,
+      preventDefault: vi.fn(),
+      stopImmediatePropagation: vi.fn(),
+    } as any);
+    expect(mockController.drawHighlight).toHaveBeenLastCalledWith(gamePathBadge, false);
+
+    // Move outside gamePathBadge to fall back to layer 0 and refresh stack
+    adapter.onPointerMove({ clientX: 20, clientY: 10 } as any);
+    expect(adapter["activeLayerIndex"]).toBe(0);
+    expect(adapter["layerStack"]).toEqual([gameCard]);
+
+    // Freeze mode skips refreshLayerStack on pointermove
+    adapter.onShortcut("toggleFreeze");
+    adapter.onPointerMove({ clientX: 20, clientY: 70 } as any);
+    expect(adapter["layerStack"]).toEqual([gameCard]);
+
+    // Unfreeze and verify rAF cancellation + state cleanup on deactivate()
+    adapter.onShortcut("toggleFreeze");
+    const cancelRafSpy = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", vi.fn(() => 42));
+    vi.stubGlobal("cancelAnimationFrame", cancelRafSpy);
+
+    adapter.onPointerMove({ clientX: 20, clientY: 70 } as any);
+    expect(adapter["layerRefreshRafId"]).toBe(42);
+
+    adapter.deactivate();
+    expect(cancelRafSpy).toHaveBeenCalledWith(42);
+    expect(adapter["layerRefreshRafId"]).toBeNull();
+    expect(adapter["baseLayerStack"]).toEqual([]);
+    expect(adapter["baseExcludedSet"].size).toBe(0);
+    expect(adapter["layerStack"]).toEqual([]);
+  });
+});

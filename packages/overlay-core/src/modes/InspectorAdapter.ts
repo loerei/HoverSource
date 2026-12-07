@@ -8,6 +8,7 @@ import {
   formatSourceLocation,
   prependRootHeader,
 } from "./formatUtils.js";
+import { filterBaseLayerStack, buildLayerStack } from "./layerHitTest.js";
 import {
   DEFAULT_SHORTCUTS,
   DEFAULT_LAYER_SCROLL_MODIFIERS,
@@ -45,10 +46,14 @@ export class InspectorAdapter implements InteractionMode {
   private lastPointerEvent: PointerEvent | null = null;
 
   // --- Layer Picker state ---
+  private baseLayerStack: HTMLElement[] = [];
+  private baseExcludedSet: Set<HTMLElement> = new Set();
   private layerStack: HTMLElement[] = [];
   private activeLayerIndex = 0;
   private layerPickerEnabled = true;
   private layerScrollModifiers: ScrollModifierConfig = { ...DEFAULT_LAYER_SCROLL_MODIFIERS };
+  private layerRefreshRafId: number | null = null;
+  private pendingLayerRefreshEvent: PointerEvent | null = null;
 
   public activate(controller: OverlayController): void {
     this.controller = controller;
@@ -68,9 +73,12 @@ export class InspectorAdapter implements InteractionMode {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
+    this.cancelPendingLayerRefresh();
     this.controller.clear();
     this.currentElement = null;
     this.currentSourceInfo = null;
+    this.baseLayerStack = [];
+    this.baseExcludedSet = new Set();
     this.layerStack = [];
     this.activeLayerIndex = 0;
     window.removeEventListener("wheel", this.handleAltScroll, { capture: true } as any);
@@ -91,15 +99,26 @@ export class InspectorAdapter implements InteractionMode {
 
   public onPointerOver(event: PointerEvent, target: HTMLElement): void {
     this.lastPointerEvent = event;
+    this.cancelPendingLayerRefresh();
     const rawStack = document.elementsFromPoint(event.clientX, event.clientY) as HTMLElement[];
-    const container = (this.controller as any).container as HTMLElement | null;
-    const shadowHost = (this.controller as any).shadowHost as HTMLElement | null;
-    this.layerStack = rawStack.filter(el => {
-      if (el === document.documentElement || el === document.body) return false;
-      if (shadowHost && (el === shadowHost || shadowHost.contains(el))) return false;
-      if (container && (el === container || container.contains(el))) return false;
-      return true;
-    }).slice(0, this.maxTraversalDepth);
+    const container = ((this.controller as any).container as HTMLElement | null) ?? null;
+    const shadowHost = this.controller.shadowHost ?? null;
+    this.baseLayerStack = filterBaseLayerStack(
+      rawStack,
+      shadowHost,
+      container,
+      this.maxTraversalDepth
+    );
+    this.baseExcludedSet = new Set(rawStack);
+    this.layerStack = buildLayerStack(
+      this.baseLayerStack,
+      event.clientX,
+      event.clientY,
+      this.baseExcludedSet,
+      shadowHost,
+      container,
+      this.maxTraversalDepth
+    );
 
     this.activeLayerIndex = 0;
     this.resolveAndShowLayer(this.activeLayerIndex, event);
@@ -118,14 +137,47 @@ export class InspectorAdapter implements InteractionMode {
         event.clientY < rect.top ||
         event.clientY > rect.bottom;
       if (outside) {
+        this.cancelPendingLayerRefresh();
+        this.refreshLayerStack(event.clientX, event.clientY);
         this.activeLayerIndex = 0;
         this.resolveAndShowLayer(0, event);
         return;
       }
     }
 
+    let tooltipRenderedInTick = false;
+    if (this.activeLayerIndex === 0) {
+      if (typeof globalThis.requestAnimationFrame === "function") {
+        this.pendingLayerRefreshEvent = event;
+        if (this.layerRefreshRafId === null) {
+          this.layerRefreshRafId = globalThis.requestAnimationFrame(() => {
+            this.layerRefreshRafId = null;
+            const pendingEvent = this.pendingLayerRefreshEvent;
+            this.pendingLayerRefreshEvent = null;
+            if (!pendingEvent || this.activeLayerIndex !== 0) return;
+            if (
+              this.refreshLayerStack(pendingEvent.clientX, pendingEvent.clientY) &&
+              this.currentSourceInfo &&
+              this.controller.isUIVisible()
+            ) {
+              this.renderTooltip(pendingEvent);
+            }
+          });
+        }
+      } else if (
+        this.refreshLayerStack(event.clientX, event.clientY) &&
+        this.currentSourceInfo &&
+        this.controller.isUIVisible()
+      ) {
+        this.renderTooltip(event);
+        tooltipRenderedInTick = true;
+      }
+    }
+
     if (this.currentSourceInfo && this.controller.isUIVisible()) {
-      this.controller.drawTooltip("", event);
+      if (!tooltipRenderedInTick) {
+        this.controller.drawTooltip("", event);
+      }
       
       const tooltipBox = (this.controller as any).tooltipBox as HTMLElement | null;
       if (tooltipBox && this.currentSourceInfo.visualContext) {
@@ -200,8 +252,51 @@ export class InspectorAdapter implements InteractionMode {
   public onUIVisibilityChanged(visible: boolean): void {
   }
 
+  private cancelPendingLayerRefresh(): void {
+    if (this.layerRefreshRafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
+      globalThis.cancelAnimationFrame(this.layerRefreshRafId);
+    }
+    this.layerRefreshRafId = null;
+    this.pendingLayerRefreshEvent = null;
+  }
+
+  private refreshLayerStack(x: number, y: number): boolean {
+    if (
+      !this.layerPickerEnabled ||
+      this.isFrozen ||
+      this.baseLayerStack.length === 0 ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y)
+    ) {
+      return false;
+    }
+    const container = ((this.controller as any).container as HTMLElement | null) ?? null;
+    const shadowHost = this.controller.shadowHost ?? null;
+    const nextStack = buildLayerStack(
+      this.baseLayerStack,
+      x,
+      y,
+      this.baseExcludedSet,
+      shadowHost,
+      container,
+      this.maxTraversalDepth
+    );
+    if (
+      nextStack.length === this.layerStack.length &&
+      nextStack.every((el, idx) => el === this.layerStack[idx])
+    ) {
+      return false;
+    }
+    this.layerStack = nextStack;
+    return true;
+  }
+
   private readonly handleAltScroll = (e: WheelEvent): void => {
     if (!matchScrollModifiers(e, this.layerScrollModifiers)) return;
+    if (this.activeLayerIndex === 0) {
+      this.cancelPendingLayerRefresh();
+      this.refreshLayerStack(e.clientX, e.clientY);
+    }
     if (this.layerStack.length === 0) return;
     e.preventDefault();
     e.stopImmediatePropagation();

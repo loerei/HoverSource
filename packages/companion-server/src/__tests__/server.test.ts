@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from "vitest";
 import { normalizeProjectPath, startCompanionServer } from "../server.js";
 import http from "node:http";
 import fs from "node:fs";
@@ -978,5 +978,134 @@ describe("Companion Server static resolution with .hoversourcerc include/ignore"
       `http://127.0.0.1:${testPort}/resolve-html-element?tagName=div&id=fixture-root`
     );
     expect(htmlRes.status).toBe(404);
+  });
+});
+
+describe("Companion Server CDP broadcast isolation and origin forwarding", () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    while (cleanups.length > 0) {
+      const fn = cleanups.pop()!;
+      await fn();
+    }
+  });
+
+  async function startTestServer(opts: {
+    debugPort: number;
+    allowedOrigins?: readonly string[];
+    broadcastFn: ReturnType<typeof vi.fn>;
+  }): Promise<{ port: number; tempDir: string }> {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "hoversource-broadcast-srv-"));
+    const globalConfigPath = path.join(tempDir, "global.json");
+    const server = startCompanionServer({
+      port: 0,
+      projectRoot: tempDir,
+      debugPort: opts.debugPort,
+      globalConfigPath,
+      allowedOrigins: opts.allowedOrigins,
+      broadcastFn: opts.broadcastFn as any,
+    });
+    await new Promise<void>((resolve) => {
+      if (server.listening) resolve();
+      else server.once("listening", resolve);
+    });
+    const port = (server.address() as { port: number }).port;
+    cleanups.push(
+      () =>
+        new Promise<void>((resolve) => {
+          server.close(() => {
+            try {
+              fs.rmSync(tempDir, { recursive: true, force: true });
+            } catch {}
+            resolve();
+          });
+        })
+    );
+    return { port, tempDir };
+  }
+
+  it("skips broadcastFn when debugPort === 0 while POST /config returns 200 and emits SSE config event", async () => {
+    const broadcastFn = vi.fn().mockResolvedValue(undefined);
+    const { port } = await startTestServer({ debugPort: 0, broadcastFn });
+
+    const ssePromise = new Promise<{ event: string; data: any; req: http.ClientRequest }>((resolve, reject) => {
+      const req = http.get(`http://127.0.0.1:${port}/events`, (res) => {
+        let buffer = "";
+        res.on("data", (chunk: Buffer) => {
+          buffer += chunk.toString("utf-8");
+          const sepIdx = buffer.indexOf("\n\n");
+          if (sepIdx !== -1) {
+            const rawFrame = buffer.slice(0, sepIdx);
+            let eventName = "message";
+            const dataLines: string[] = [];
+            for (const line of rawFrame.split("\n")) {
+              if (line.startsWith("event:")) eventName = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+            }
+            if (dataLines.length > 0) {
+              resolve({ event: eventName, data: JSON.parse(dataLines.join("\n")), req });
+            }
+          }
+        });
+      });
+      req.on("error", reject);
+    });
+
+    // Wait briefly for SSE connection to register
+    await new Promise((r) => setTimeout(r, 30));
+
+    const res = await fetch(`http://127.0.0.1:${port}/config`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target: "local", config: { theme: "light" } }),
+    });
+    expect(res.status).toBe(200);
+
+    const sseEvent = await ssePromise;
+    sseEvent.req.destroy();
+    expect(sseEvent.event).toBe("config");
+    expect(sseEvent.data.theme).toBe("light");
+    expect(broadcastFn).not.toHaveBeenCalled();
+  });
+
+  it("forwards allowedOrigins to broadcastFn when debugPort > 0 and passes undefined when omitted", async () => {
+    const broadcastWithOrigins = vi.fn().mockResolvedValue(undefined);
+    const { port: portWithOrigins } = await startTestServer({
+      debugPort: 9222,
+      allowedOrigins: ["file://", "http://localhost:5174"],
+      broadcastFn: broadcastWithOrigins,
+    });
+
+    const res1 = await fetch(`http://127.0.0.1:${portWithOrigins}/config`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target: "local", config: { theme: "light" } }),
+    });
+    expect(res1.status).toBe(200);
+    expect(broadcastWithOrigins).toHaveBeenCalledWith(
+      9222,
+      expect.stringContaining("HOVERSOURCE_CONFIG_CHANGED"),
+      { allowedOrigins: ["file://", "http://localhost:5174"] }
+    );
+
+    const broadcastWithoutOrigins = vi.fn().mockResolvedValue(undefined);
+    const { port: portWithoutOrigins } = await startTestServer({
+      debugPort: 9222,
+      broadcastFn: broadcastWithoutOrigins,
+    });
+
+    const res2 = await fetch(`http://127.0.0.1:${portWithoutOrigins}/config`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target: "local", config: { theme: "dark" } }),
+    });
+    expect(res2.status).toBe(200);
+    expect(broadcastWithoutOrigins).toHaveBeenCalledWith(
+      9222,
+      expect.stringContaining("HOVERSOURCE_CONFIG_CHANGED"),
+      undefined
+    );
   });
 });

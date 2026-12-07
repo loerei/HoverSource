@@ -6,8 +6,11 @@ import {
   findFreePort,
   resolveCompanionPort,
   startCdpInjectionWatch,
+  resolveMainDebugPortPlan,
+  main,
   showHelp,
   getCliVersion,
+  type CliMainDeps,
 } from "../cli.js";
 
 describe("Port Heuristics", () => {
@@ -219,6 +222,134 @@ describe("startCdpInjectionWatch", () => {
     await expect(
       startCdpInjectionWatch(1, "script", 7456)
     ).resolves.toBeUndefined();
+  });
+
+  it("forwards allowedOrigins and targetFilter to injectFn", async () => {
+    vi.useFakeTimers();
+    const injectFn = vi.fn().mockResolvedValue(1);
+    const ac = new AbortController();
+    const targetFilter = (target: { url: string }) => target.url.startsWith("http://localhost:5173");
+
+    await startCdpInjectionWatch(9222, "script", {
+      companionPort: 7300,
+      allowedOrigins: ["file://", "http://localhost:5173"],
+      targetFilter,
+      signal: ac.signal,
+      injectFn,
+    });
+
+    expect(injectFn).toHaveBeenCalledWith(9222, "script", {
+      companionPort: 7300,
+      allowedOrigins: ["file://", "http://localhost:5173"],
+      targetFilter,
+    });
+    ac.abort();
+  });
+});
+
+describe("resolveMainDebugPortPlan", () => {
+  it("disables debugPort (0) and excludes 0 in non-Electron mode without explicit --debug-port", () => {
+    expect(
+      resolveMainDebugPortPlan({
+        isElectron: false,
+        debugPort: 9222,
+        explicitDebugPort: false,
+        expectedDevPort: 5173,
+      })
+    ).toEqual({
+      resolvedDebugPort: 0,
+      excludeForCompanion: [5173],
+    });
+  });
+
+  it("preserves explicit debugPort in non-Electron mode when --debug-port is passed", () => {
+    expect(
+      resolveMainDebugPortPlan({
+        isElectron: false,
+        debugPort: 9333,
+        explicitDebugPort: true,
+        expectedDevPort: 5173,
+      })
+    ).toEqual({
+      resolvedDebugPort: 9333,
+      excludeForCompanion: [5173, 9333],
+    });
+  });
+
+  it("uses resolvedDebugPortFromProbe in Electron mode", () => {
+    expect(
+      resolveMainDebugPortPlan({
+        isElectron: true,
+        resolvedDebugPortFromProbe: 9223,
+        debugPort: 9222,
+        explicitDebugPort: false,
+        expectedDevPort: 5173,
+      })
+    ).toEqual({
+      resolvedDebugPort: 9223,
+      excludeForCompanion: [5173, 9223],
+    });
+  });
+});
+
+describe("main() non-Electron debugPort isolation", () => {
+  function createBaseDeps() {
+    return {
+      runDashboardCommand: vi
+        .fn<NonNullable<CliMainDeps["runDashboardCommand"]>>()
+        .mockResolvedValue({ keepAlive: true, exitCode: 0 }),
+      handleRestartSubcommand: vi
+        .fn<NonNullable<CliMainDeps["handleRestartSubcommand"]>>()
+        .mockResolvedValue(undefined),
+      startCompanionServerWithRetry: vi
+        .fn<NonNullable<CliMainDeps["startCompanionServerWithRetry"]>>()
+        .mockResolvedValue(7300),
+      checkHasStartScript: vi
+        .fn<NonNullable<CliMainDeps["checkHasStartScript"]>>()
+        .mockReturnValue(false),
+      resolveCompanionPort: vi
+        .fn()
+        .mockResolvedValue(7300) as unknown as NonNullable<CliMainDeps["resolveCompanionPort"]>,
+      checkForUpdate: vi
+        .fn<NonNullable<CliMainDeps["checkForUpdate"]>>()
+        .mockResolvedValue(null),
+      loadMergedConfig: vi
+        .fn<NonNullable<CliMainDeps["loadMergedConfig"]>>()
+        .mockReturnValue({} as ReturnType<NonNullable<CliMainDeps["loadMergedConfig"]>>),
+      exit: vi.fn<NonNullable<CliMainDeps["exit"]>>(),
+    };
+  }
+
+  it("passes debugPort: 0 for dashboard, restart, and start (without start script) when --debug-port is omitted", async () => {
+    const dashDeps = createBaseDeps();
+    await main(["dashboard"], dashDeps);
+    expect(dashDeps.runDashboardCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ debugPort: 0 })
+    );
+
+    const restartDeps = createBaseDeps();
+    await main(["restart"], restartDeps);
+    expect(restartDeps.handleRestartSubcommand).toHaveBeenCalledWith(7300, expect.any(String), 0);
+
+    const startDeps = createBaseDeps();
+    await main(["start"], startDeps);
+    expect(startDeps.startCompanionServerWithRetry).toHaveBeenCalledWith(7300, expect.any(String), 0);
+  });
+
+  it("passes explicit --debug-port=9333 for dashboard, restart, and start (without start script)", async () => {
+    const dashDeps = createBaseDeps();
+    await main(["dashboard", "--debug-port=9333"], dashDeps);
+    expect(dashDeps.runDashboardCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ debugPort: 9333 })
+    );
+
+    const restartDeps = createBaseDeps();
+    await main(["restart", "--debug-port=9333"], restartDeps);
+    expect(restartDeps.handleRestartSubcommand).toHaveBeenCalledWith(7300, expect.any(String), 9333);
+
+    const startDeps = createBaseDeps();
+    await main(["start", "--debug-port=9333"], startDeps);
+    expect(startDeps.startCompanionServerWithRetry).toHaveBeenCalledWith(7300, expect.any(String), 9333);
   });
 });
 

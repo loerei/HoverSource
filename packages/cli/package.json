@@ -1,6 +1,11 @@
 {
   "name": "hoversource",
   "version": "1.0.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/loerei/HoverSource.git",
+    "directory": "packages/cli"
+  },
   "type": "module",
   "main": "./dist/cli.js",
   "bin": {

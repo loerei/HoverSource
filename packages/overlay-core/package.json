@@ -1,6 +1,11 @@
 {
   "name": "@hoversource/overlay-core",
   "version": "1.0.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/loerei/HoverSource.git",
+    "directory": "packages/overlay-core"
+  },
   "type": "module",
   "main": "./dist/overlay.bundle.js",
   "types": "./dist/overlay.d.ts",

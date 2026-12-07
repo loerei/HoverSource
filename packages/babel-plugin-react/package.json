@@ -1,6 +1,11 @@
 {
   "name": "@hoversource/babel-plugin-react",
   "version": "1.0.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/loerei/HoverSource.git",
+    "directory": "packages/babel-plugin-react"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

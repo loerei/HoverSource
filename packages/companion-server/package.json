@@ -1,6 +1,11 @@
 {
   "name": "@hoversource/companion-server",
   "version": "1.0.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/loerei/HoverSource.git",
+    "directory": "packages/companion-server"
+  },
   "type": "module",
   "main": "./dist/server.js",
   "types": "./dist/server.d.ts",

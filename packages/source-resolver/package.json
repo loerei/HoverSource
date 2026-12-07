@@ -1,6 +1,11 @@
 {
   "name": "@hoversource/source-resolver",
   "version": "1.0.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/loerei/HoverSource.git",
+    "directory": "packages/source-resolver"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

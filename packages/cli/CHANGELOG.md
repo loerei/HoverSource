@@ -1,5 +1,14 @@
 # hoversource
 
+## 1.1.1
+
+### Patch Changes
+
+- a304248: Scope CDP overlay injection and config broadcasts with `allowedOrigins`/`targetFilter`, probe `/json/version` to avoid hijacking non-Electron browsers on port `9222`, and disable unused CDP broadcasts in non-Electron CLI modes unless `--debug-port` is explicitly passed.
+- 0050942: Allow the Layer Picker (`Alt+Shift+Scroll`) to discover and inspect visible `pointer-events: none` elements under the cursor via bounded geometry hit-testing without mutating page styles.
+- @hoversource/client-injector@1.1.1
+  - @hoversource/companion-server@1.1.1
+
 ## 1.1.0
 
 ### Minor Changes

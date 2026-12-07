@@ -44,7 +44,7 @@ export {
 } from "./port.js";
 export type { DevServerPortResult, PortPlan, PortPrecedenceResult, CompanionStatusInfo } from "./port.js";
 import { WebProxyLauncher } from "./launcher/WebProxyLauncher.js";
-import { ElectronCdpLauncher } from "./launcher/ElectronCdpLauncher.js";
+import { ElectronCdpLauncher, buildElectronAllowedOrigins } from "./launcher/ElectronCdpLauncher.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -414,6 +414,8 @@ export function findScriptPath(projectRoot: string): string {
 
 export interface CdpInjectionWatchOptions {
   companionPort?: number;
+  allowedOrigins?: readonly string[];
+  targetFilter?: InjectOverlayOptions["targetFilter"];
   pollIntervalMs?: number;
   signal?: AbortSignal;
   injectFn?: (
@@ -436,6 +438,8 @@ export async function startCdpInjectionWatch(
     typeof optionsOrCompanionPort === "number"
       ? optionsOrCompanionPort
       : options?.companionPort;
+  const allowedOrigins = options?.allowedOrigins;
+  const targetFilter = options?.targetFilter;
   const rawInterval = options?.pollIntervalMs;
   const intervalMs =
     typeof rawInterval === "number" && Number.isFinite(rawInterval) && rawInterval > 0
@@ -460,7 +464,13 @@ export async function startCdpInjectionWatch(
     isPolling = true;
     try {
       const injectOptions: InjectOverlayOptions | undefined =
-        companionPort !== undefined ? { companionPort } : undefined;
+        companionPort !== undefined || allowedOrigins !== undefined || targetFilter !== undefined
+          ? {
+              ...(companionPort !== undefined ? { companionPort } : {}),
+              ...(allowedOrigins !== undefined ? { allowedOrigins } : {}),
+              ...(targetFilter !== undefined ? { targetFilter } : {}),
+            }
+          : undefined;
       const injectedCount = await injectFn(debugPort, scriptWithPort, injectOptions);
       if (injectedCount > 0 && !isInjected) {
         console.log(`[HoverSource] Successfully connected and injected into ${injectedCount} target(s).`);
@@ -601,12 +611,13 @@ async function startCompanionServerWithRetry(
   initialPort: number,
   projectRoot: string,
   debugPort: number,
-  excludePorts: number[] = []
+  excludePorts: number[] = [],
+  allowedOrigins?: readonly string[]
 ): Promise<number> {
   const { port } = await bindServerWithRetry(
     (portToBind) =>
       new Promise<http.Server>((resolve, reject) => {
-        const srv = startCompanionServer({ port: portToBind, projectRoot, debugPort });
+        const srv = startCompanionServer({ port: portToBind, projectRoot, debugPort, allowedOrigins });
         const onListening = () => {
           srv.off("error", onError);
           resolve(srv);
@@ -847,7 +858,8 @@ async function main() {
     candidatePort,
     projectRoot,
     resolvedDebugPort,
-    excludeForCompanion
+    excludeForCompanion,
+    resolvedExec?.isElectron ? buildElectronAllowedOrigins(expectedDevPort) : undefined
   );
   console.log(`[HoverSource] Companion server running on port ${serverPort}.`);
 

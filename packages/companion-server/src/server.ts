@@ -3,7 +3,7 @@ import { exec } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { broadcastToTargets } from "@hoversource/client-injector";
+import { broadcastToTargets, type BroadcastTargetOptions } from "@hoversource/client-injector";
 import { StaticContextResolver, StaticHtmlEntry, StaticScanOptions } from "./staticResolver.js";
 export { StaticContextResolver, StaticHtmlEntry, StaticScanOptions } from "./staticResolver.js";
 import {
@@ -49,6 +49,9 @@ export interface ServerConfig {
   projectRoot: string;
   debugPort: number;
   globalConfigPath?: string;
+  allowedOrigins?: readonly string[];
+  targetFilter?: BroadcastTargetOptions["targetFilter"];
+  broadcastFn?: typeof broadcastToTargets;
 }
 
 function getStaticScanOptions(config: ServerConfig): StaticScanOptions {
@@ -231,15 +234,25 @@ function handleConfigGet(req: http.IncomingMessage, res: http.ServerResponse, ur
 }
 
 function broadcastConfigUpdate(
-  debugPort: number,
+  config: ServerConfig,
   mergedConfig: HoverSourceConfig,
   sseClients: Set<http.ServerResponse>,
   errorLabel = "Broadcast failed:"
 ): void {
   const hotReloadScript = `window.postMessage({ type: "HOVERSOURCE_CONFIG_CHANGED", config: ${JSON.stringify(mergedConfig)} }, "*");`;
-  broadcastToTargets(debugPort, hotReloadScript).catch((e) =>
-    console.error(`[HoverSource] ${errorLabel}`, e)
-  );
+  const broadcastFn = config.broadcastFn ?? broadcastToTargets;
+  if (config.debugPort > 0) {
+    const broadcastOptions =
+      config.allowedOrigins !== undefined || config.targetFilter !== undefined
+        ? {
+            ...(config.allowedOrigins !== undefined ? { allowedOrigins: config.allowedOrigins } : {}),
+            ...(config.targetFilter !== undefined ? { targetFilter: config.targetFilter } : {}),
+          }
+        : undefined;
+    broadcastFn(config.debugPort, hotReloadScript, broadcastOptions).catch((e) =>
+      console.error(`[HoverSource] ${errorLabel}`, e)
+    );
+  }
 
   const sseFrame = `event: config\ndata: ${JSON.stringify(mergedConfig)}\n\n`;
   for (const client of sseClients) {
@@ -331,7 +344,7 @@ function handleConfigPost(
       console.log(`[HoverSource] Configuration delta merged and saved to: ${savedTo}`);
 
       // Broadcast configuration hot-reload trigger to active app pages
-      broadcastConfigUpdate(config.debugPort, fullyMerged, sseClients, "Broadcast failed:");
+      broadcastConfigUpdate(config, fullyMerged, sseClients, "Broadcast failed:");
 
       sendJson(res, 200, { success: true, savedTo, config: fullyMerged });
     } catch (e: any) {
@@ -376,7 +389,7 @@ function handleConfigDelete(
     }
 
     // Broadcast configuration hot-reload trigger to active app pages with the new merged config
-    broadcastConfigUpdate(config.debugPort, newConfig, sseClients, "Broadcast failed on delete:");
+    broadcastConfigUpdate(config, newConfig, sseClients, "Broadcast failed on delete:");
 
     sendJson(res, 200, { success: true, deletedFile, removedRecent: removeRecent || target === "custom", newConfig });
   } catch (e: any) {
@@ -392,7 +405,7 @@ function handleReloadConfig(
 ) {
   try {
     const merged = loadMergedConfig(config.projectRoot, config.globalConfigPath);
-    broadcastConfigUpdate(config.debugPort, merged, sseClients, "Broadcast failed on reload:");
+    broadcastConfigUpdate(config, merged, sseClients, "Broadcast failed on reload:");
 
     sendJson(res, 200, { success: true, config: merged });
   } catch (e: any) {
@@ -435,7 +448,7 @@ function handlePresetsPost(
         config.globalConfigPath
       );
       const merged = loadMergedConfig(config.projectRoot, config.globalConfigPath);
-      broadcastConfigUpdate(config.debugPort, merged, sseClients, "Broadcast failed on preset save:");
+      broadcastConfigUpdate(config, merged, sseClients, "Broadcast failed on preset save:");
 
       sendJson(res, 200, {
         success: true,
@@ -461,7 +474,7 @@ function handlePresetsUse(
     try {
       const name = payload?.name !== undefined ? payload.name : payload?.preset;
       const result = usePreset(name, config.projectRoot, config.globalConfigPath);
-      broadcastConfigUpdate(config.debugPort, result.config, sseClients, "Broadcast failed on preset use:");
+      broadcastConfigUpdate(config, result.config, sseClients, "Broadcast failed on preset use:");
 
       sendJson(res, 200, {
         success: true,
@@ -486,7 +499,7 @@ function handlePresetsDelete(
     try {
       const result = deletePreset(name as string, config.projectRoot, config.globalConfigPath);
       if (result.deleted) {
-        broadcastConfigUpdate(config.debugPort, result.config, sseClients, "Broadcast failed on preset delete:");
+        broadcastConfigUpdate(config, result.config, sseClients, "Broadcast failed on preset delete:");
       }
       sendJson(res, 200, {
         success: true,
@@ -527,7 +540,7 @@ function handlePresetsBind(
     try {
       const name = payload?.name !== undefined ? payload.name : payload?.preset;
       const result = bindRepoPreset(name, config.projectRoot, config.globalConfigPath);
-      broadcastConfigUpdate(config.debugPort, result.config, sseClients, "Broadcast failed on preset bind:");
+      broadcastConfigUpdate(config, result.config, sseClients, "Broadcast failed on preset bind:");
 
       sendJson(res, 200, {
         success: true,
@@ -587,7 +600,7 @@ function handleFilterPresetsPost(
         config.globalConfigPath
       );
       const merged = loadMergedConfig(config.projectRoot, config.globalConfigPath);
-      broadcastConfigUpdate(config.debugPort, merged, sseClients, "Broadcast failed on filter preset save:");
+      broadcastConfigUpdate(config, merged, sseClients, "Broadcast failed on filter preset save:");
 
       sendJson(res, 200, {
         success: true,
@@ -629,7 +642,7 @@ function handleFilterPresetsUse(
         config.projectRoot,
         config.globalConfigPath
       );
-      broadcastConfigUpdate(config.debugPort, result.config, sseClients, "Broadcast failed on filter preset use:");
+      broadcastConfigUpdate(config, result.config, sseClients, "Broadcast failed on filter preset use:");
 
       sendJson(res, 200, {
         success: true,
@@ -661,7 +674,7 @@ function handleFilterPresetsDelete(
       }
       const result = deleteFilterPreset(name, scope, config.projectRoot, config.globalConfigPath);
       if (result.deleted) {
-        broadcastConfigUpdate(config.debugPort, result.config, sseClients, "Broadcast failed on filter preset delete:");
+        broadcastConfigUpdate(config, result.config, sseClients, "Broadcast failed on filter preset delete:");
       }
       sendJson(res, 200, {
         success: true,

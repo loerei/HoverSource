@@ -51,10 +51,17 @@ export class CliUsageError extends Error {
 export interface PortPrecedenceResult {
   companionPort: number;
   debugPort: number;
+  explicitDebugPort: boolean;
   proxyPort: number | undefined;
   devPort: number | undefined;
   companionConflict: CompanionConflictPolicy;
   autoResolve: boolean;
+}
+
+export interface CdpBrowserOwnerInfo {
+  occupied: boolean;
+  browser?: string;
+  isElectron: boolean;
 }
 
 export interface CompanionStatusInfo {
@@ -376,6 +383,7 @@ export function resolvePortPrecedence(
   return {
     companionPort,
     debugPort,
+    explicitDebugPort: cliDebug !== undefined,
     proxyPort,
     devPort,
     companionConflict,
@@ -387,24 +395,79 @@ export function resolvePortPrecedence(
 //  Companion port resolution (moved from cli.ts)
 // ---------------------------------------------------------------------------
 
+const MAX_HTTP_GET_TEXT_BYTES = 64 * 1024;
+
 function httpGetText(url: string, timeoutMs: number): Promise<{ statusCode: number; body: string } | null> {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: { statusCode: number; body: string } | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+
     const req = http.get(url, (res) => {
       let body = "";
+      let totalBytes = 0;
       res.setEncoding("utf8");
-      res.on("data", (chunk) => {
+      res.on("data", (chunk: string) => {
+        totalBytes += Buffer.byteLength(chunk, "utf8");
+        if (totalBytes > MAX_HTTP_GET_TEXT_BYTES) {
+          req.destroy();
+          finish(null);
+          return;
+        }
         body += chunk;
       });
       res.on("end", () => {
-        resolve({ statusCode: res.statusCode ?? 0, body });
+        finish({ statusCode: res.statusCode ?? 0, body });
       });
+      res.on("error", () => finish(null));
+      res.on("close", () => finish(null));
     });
     req.setTimeout(timeoutMs, () => {
       req.destroy();
-      resolve(null);
+      finish(null);
     });
-    req.on("error", () => resolve(null));
+    req.on("error", () => finish(null));
   });
+}
+
+export async function probeCdpBrowserOwner(
+  port: number,
+  timeoutMs = 1500
+): Promise<CdpBrowserOwnerInfo> {
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    return { occupied: false, isElectron: false };
+  }
+
+  const res = await httpGetText(`http://127.0.0.1:${port}/json/version`, timeoutMs);
+  if (!res || res.statusCode < 200 || res.statusCode >= 300) {
+    return { occupied: false, isElectron: false };
+  }
+
+  try {
+    const parsed = JSON.parse(res.body) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { occupied: false, isElectron: false };
+    }
+    const browserStr = typeof parsed.Browser === "string" ? parsed.Browser : undefined;
+    const userAgentStr = typeof parsed["User-Agent"] === "string" ? parsed["User-Agent"] : undefined;
+    if (!browserStr && !userAgentStr) {
+      return { occupied: false, isElectron: false };
+    }
+    const isElectron = Boolean(
+      (browserStr && browserStr.includes("Electron/")) ||
+      (userAgentStr && userAgentStr.includes("Electron/"))
+    );
+    return {
+      occupied: true,
+      browser: browserStr ?? userAgentStr,
+      isElectron,
+    };
+  } catch {
+    return { occupied: false, isElectron: false };
+  }
 }
 
 export async function probeCompanionStatus(port: number, timeoutMs = 1500): Promise<CompanionStatusInfo | null> {
@@ -684,24 +747,59 @@ export async function resolveDebugPort(opts: {
   debugPort: number;
   projectRoot: string;
   excludePorts?: number[];
+  probeCdpOwnerFn?: (port: number, timeoutMs?: number) => Promise<CdpBrowserOwnerInfo>;
+  probeTimeoutMs?: number;
+  isPortFreeFn?: typeof isPortFree;
+  getPidUsingPortFn?: typeof getPidUsingPort;
+  isZombieOfProjectFn?: typeof isZombieOfProject;
+  killProcessFn?: typeof killProcess;
+  getProcessNameFn?: typeof getProcessName;
+  findFreePortFn?: typeof findFreePort;
 }): Promise<number> {
-  const { debugPort, projectRoot, excludePorts = [] } = opts;
+  const {
+    debugPort,
+    projectRoot,
+    excludePorts = [],
+    probeCdpOwnerFn = probeCdpBrowserOwner,
+    probeTimeoutMs,
+    isPortFreeFn = isPortFree,
+    getPidUsingPortFn = getPidUsingPort,
+    isZombieOfProjectFn = isZombieOfProject,
+    killProcessFn = killProcess,
+    getProcessNameFn = getProcessName,
+    findFreePortFn = findFreePort,
+  } = opts;
   const isExcluded = excludePorts.includes(debugPort);
-  if (!isExcluded && (await isPortFree(debugPort))) {
+  if (isExcluded) {
+    const nextPort = await findFreePortFn(debugPort + 1, [...excludePorts, debugPort]);
+    console.log(`[HoverSource] Debug port ${debugPort} conflicts with reserved port(s); using ${nextPort}.`);
+    return nextPort;
+  }
+
+  if (await isPortFreeFn(debugPort)) {
     return debugPort;
   }
 
-  const pid = isExcluded ? undefined : await getPidUsingPort(debugPort);
-  if (pid && (await isZombieOfProject(pid, projectRoot))) {
+  const owner = await probeCdpOwnerFn(debugPort, probeTimeoutMs);
+  if (owner.occupied && !owner.isElectron) {
+    const nextPort = await findFreePortFn(debugPort + 1, [...excludePorts, debugPort]);
+    console.log(
+      `[HoverSource] Debug port ${debugPort} is occupied by another browser (${owner.browser || "unknown"}); using ${nextPort}.`
+    );
+    return nextPort;
+  }
+
+  const pid = await getPidUsingPortFn(debugPort);
+  if (pid && (await isZombieOfProjectFn(pid, projectRoot))) {
     console.log(`[HoverSource] Detected zombie process from this project occupying debug port ${debugPort} (PID: ${pid}). Terminating...`);
-    const killed = await killProcess(pid, debugPort);
-    if (killed && (await isPortFree(debugPort))) {
+    const killed = await killProcessFn(pid, debugPort);
+    if (killed && (await isPortFreeFn(debugPort))) {
       return debugPort;
     }
   }
 
-  const procName = pid ? await getProcessName(pid) : undefined;
-  const nextPort = await findFreePort(debugPort + 1, [...excludePorts, debugPort]);
+  const procName = pid ? await getProcessNameFn(pid) : undefined;
+  const nextPort = await findFreePortFn(debugPort + 1, [...excludePorts, debugPort]);
   const ownerInfo = procName || pid ? ` by ${procName || "Unknown"}${pid ? ` (PID: ${pid})` : ""}` : "";
   console.log(`[HoverSource] Debug port ${debugPort} in use${ownerInfo}; using ${nextPort}.`);
   return nextPort;

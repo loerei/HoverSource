@@ -8,6 +8,8 @@ import {
   injectOverlayScript,
   broadcastToTargets,
   closeAllCdpSessions,
+  type CdpTarget,
+  type TargetFilterOptions,
   type InjectOverlayOptions,
   type BroadcastTargetOptions,
 } from "../injector.js";
@@ -38,6 +40,7 @@ interface MockCdpServerOptions {
 interface MockCdpServer {
   port: number;
   serverSockets: WebSocket[];
+  connectedTargetIds: string[];
   commands: RecordedCdpCommand[];
   onEvaluateCallback: ((expression: string) => void) | null;
   setTargets: (targets: MockTargetSpec[]) => void;
@@ -54,6 +57,7 @@ async function createMockCdpServer(options: MockCdpServerOptions = {}): Promise<
   const commands: RecordedCdpCommand[] = [];
   const serverSockets: WebSocket[] = [];
   const persistentSockets: WebSocket[] = [];
+  const connectedTargetIds: string[] = [];
   const socketWaiters: Array<(ws: WebSocket) => void> = [];
   let onEvaluateCallback: ((expression: string) => void) | null = null;
 
@@ -87,6 +91,7 @@ async function createMockCdpServer(options: MockCdpServerOptions = {}): Promise<
     }
 
     const targetId = req.url?.split("/").pop() ?? "";
+    connectedTargetIds.push(targetId);
     const targetSpec = targets.find((t) => t.id === targetId);
 
     ws.on("message", (raw) => {
@@ -173,6 +178,7 @@ async function createMockCdpServer(options: MockCdpServerOptions = {}): Promise<
   return {
     port,
     serverSockets: persistentSockets,
+    connectedTargetIds,
     commands,
     get onEvaluateCallback() {
       return onEvaluateCallback;
@@ -313,14 +319,43 @@ describe("client-injector persistent CDP session & Runtime.addBinding bridge", (
   it("satisfies compile-time type contracts", () => {
     expectTypeOf(injectOverlayScript).returns.resolves.toEqualTypeOf<number>();
     expectTypeOf(broadcastToTargets).returns.resolves.toEqualTypeOf<void>();
+    expectTypeOf<TargetFilterOptions>().toMatchTypeOf<{
+      allowedOrigins?: readonly string[];
+      targetFilter?: (target: CdpTarget) => boolean;
+    }>();
+    expectTypeOf<InjectOverlayOptions>().toMatchTypeOf<TargetFilterOptions>();
+    expectTypeOf<BroadcastTargetOptions>().toMatchTypeOf<TargetFilterOptions>();
 
     if (false) {
       // @ts-expect-error invalid string companionPort
       void injectOverlayScript(9222, "script", "7300");
       // @ts-expect-error invalid ephemeralCloseTimeoutMs type
       void broadcastToTargets(9222, "script", { ephemeralCloseTimeoutMs: "500" });
-      const opts: InjectOverlayOptions = { companionPort: 7300, requestTimeoutMs: 1000, setupTimeoutMs: 1000 };
-      const bOpts: BroadcastTargetOptions = { ephemeralCloseTimeoutMs: 250 };
+      // @ts-expect-error targetFilter must return boolean
+      void injectOverlayScript(9222, "script", { targetFilter: () => "yes" });
+      // @ts-expect-error targetFilter must return boolean on BroadcastTargetOptions
+      void broadcastToTargets(9222, "script", { targetFilter: () => "yes" });
+
+      const filterOpts: TargetFilterOptions = {
+        allowedOrigins: ["http://localhost:5174"],
+        targetFilter: (t: CdpTarget) => t.type === "page",
+      };
+      // @ts-expect-error allowedOrigins is readonly string[]
+      filterOpts.allowedOrigins?.push("https://example.com");
+
+      const opts: InjectOverlayOptions = {
+        companionPort: 7300,
+        requestTimeoutMs: 1000,
+        setupTimeoutMs: 1000,
+        allowedOrigins: ["file://"],
+        targetFilter: (t) => t.url.startsWith("file:"),
+      };
+      const bOpts: BroadcastTargetOptions = {
+        ephemeralCloseTimeoutMs: 250,
+        allowedOrigins: ["http://localhost:5174"],
+        targetFilter: (t) => t.type === "page",
+      };
+      void filterOpts;
       void opts;
       void bOpts;
     }
@@ -1025,5 +1060,128 @@ describe("client-injector persistent CDP session & Runtime.addBinding bridge", (
       }
       debugSpy.mockRestore();
     }
+  });
+
+  it("scopes injectOverlayScript by allowedOrigins including trailing-slash, uppercase normalization, file://, and port-mismatch rejection", async () => {
+    const cdp = await createMockCdpServer({
+      targets: [
+        { id: "t-local-5174", title: "Local 5174", url: "http://localhost:5174/app" },
+        { id: "t-local-5173", title: "Local 5173", url: "http://localhost:5173/" },
+        { id: "t-file", title: "File App", url: "file:///app/index.html" },
+        { id: "t-youtube", title: "YouTube", url: "https://www.youtube.com/watch?v=123" },
+      ],
+    });
+    cleanups.push(() => cdp.close());
+
+    // Trailing-slash allowedOrigins entry + file://
+    const count1 = await injectOverlayScript(cdp.port, "globalThis.__TEST__ = 1;", {
+      allowedOrigins: ["http://localhost:5174/", "file://"],
+    });
+    expect(count1).toBe(2);
+    expect(new Set(cdp.connectedTargetIds)).toEqual(new Set(["t-local-5174", "t-file"]));
+    closeAllCdpSessions();
+
+    // Uppercase scheme/host normalization matching http://localhost:5174/app and rejecting port mismatch http://localhost:5173/
+    cdp.connectedTargetIds.length = 0;
+    const count2 = await injectOverlayScript(cdp.port, "globalThis.__TEST__ = 1;", {
+      allowedOrigins: ["HTTP://LOCALHOST:5174/"],
+    });
+    expect(count2).toBe(1);
+    expect(new Set(cdp.connectedTargetIds)).toEqual(new Set(["t-local-5174"]));
+    closeAllCdpSessions();
+
+    // Explicit exact origin without trailing slash still rejects port mismatch (5174 vs 5173)
+    cdp.connectedTargetIds.length = 0;
+    const count3 = await injectOverlayScript(cdp.port, "globalThis.__TEST__ = 1;", {
+      allowedOrigins: ["http://localhost:5174"],
+    });
+    expect(count3).toBe(1);
+    expect(new Set(cdp.connectedTargetIds)).toEqual(new Set(["t-local-5174"]));
+  });
+
+  it("preserves default behavior for empty allowedOrigins and fails closed on non-empty all-invalid allowedOrigins", async () => {
+    const cdp = await createMockCdpServer({
+      targets: [
+        { id: "t-local", title: "Local", url: "http://localhost:5174/" },
+        { id: "t-youtube", title: "YouTube", url: "https://www.youtube.com/" },
+      ],
+    });
+    cleanups.push(() => cdp.close());
+
+    // Non-empty all-invalid allowedOrigins must fail closed with zero CDP commands
+    await expect(
+      injectOverlayScript(cdp.port, "globalThis.__TEST__ = 1;", {
+        allowedOrigins: ["", "  ", "invalid-origin"],
+      })
+    ).rejects.toThrow(/No injectable targets/);
+    expect(cdp.commands).toHaveLength(0);
+    expect(cdp.connectedTargetIds).toHaveLength(0);
+
+    // Empty allowedOrigins preserves default behavior (injects all base-injectable targets)
+    const count = await injectOverlayScript(cdp.port, "globalThis.__TEST__ = 1;", {
+      allowedOrigins: [],
+    });
+    expect(count).toBe(2);
+    expect(new Set(cdp.connectedTargetIds)).toEqual(new Set(["t-local", "t-youtube"]));
+  });
+
+  it("applies targetFilter predicate in both injectOverlayScript and broadcastToTargets alongside allowedOrigins", async () => {
+    const cdp = await createMockCdpServer({
+      targets: [
+        { id: "t-keep", title: "Keep Me", url: "http://localhost:5174/main" },
+        { id: "t-skip", title: "Skip Me", url: "http://localhost:5174/devtools" },
+        { id: "t-public", title: "Public", url: "https://www.youtube.com/" },
+      ],
+    });
+    cleanups.push(() => cdp.close());
+
+    const count = await injectOverlayScript(cdp.port, "globalThis.__TEST__ = 1;", {
+      allowedOrigins: ["http://localhost:5174"],
+      targetFilter: (target) => target.title !== "Skip Me",
+    });
+    expect(count).toBe(1);
+    expect(new Set(cdp.connectedTargetIds)).toEqual(new Set(["t-keep"]));
+    closeAllCdpSessions();
+
+    // broadcastToTargets with allowedOrigins and targetFilter
+    cdp.connectedTargetIds.length = 0;
+    cdp.commands.length = 0;
+    await broadcastToTargets(cdp.port, "globalThis.__PING__ = 1;", {
+      allowedOrigins: ["http://localhost:5174"],
+      targetFilter: (target) => target.id === "t-skip",
+      ephemeralCloseTimeoutMs: 50,
+    });
+    expect(cdp.connectedTargetIds).toEqual(["t-skip"]);
+    expect(cdp.commands.filter((c) => c.method === "Runtime.evaluate")).toHaveLength(1);
+
+    // broadcastToTargets with all-invalid allowedOrigins fails closed (zero WS connections)
+    cdp.connectedTargetIds.length = 0;
+    cdp.commands.length = 0;
+    await expect(
+      broadcastToTargets(cdp.port, "globalThis.__PING__ = 1;", {
+        allowedOrigins: ["", "invalid-origin"],
+        ephemeralCloseTimeoutMs: 50,
+      })
+    ).resolves.toBeUndefined();
+    expect(cdp.connectedTargetIds).toHaveLength(0);
+    expect(cdp.commands).toHaveLength(0);
+  });
+
+  it("short-circuits invalid or disabled ports in broadcastToTargets and injectOverlayScript without issuing HTTP requests", async () => {
+    const httpGetSpy = vi.spyOn(http, "get");
+
+    for (const invalidPort of [0, -1, Number.NaN, 65536]) {
+      await expect(broadcastToTargets(invalidPort, "globalThis.__PING__ = 1;")).resolves.toBeUndefined();
+      await expect(injectOverlayScript(invalidPort, "globalThis.__TEST__ = 1;")).resolves.toBe(0);
+    }
+    expect(httpGetSpy).not.toHaveBeenCalled();
+
+    // Positive control on a live mock CDP server confirms http.get spy observes valid ports
+    const cdp = await createMockCdpServer();
+    cleanups.push(() => cdp.close());
+    await expect(
+      broadcastToTargets(cdp.port, "globalThis.__PING__ = 1;", { ephemeralCloseTimeoutMs: 50 })
+    ).resolves.toBeUndefined();
+    expect(httpGetSpy).toHaveBeenCalled();
   });
 });

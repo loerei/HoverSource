@@ -44,7 +44,7 @@ export {
 } from "./port.js";
 export type { DevServerPortResult, PortPlan, PortPrecedenceResult, CompanionStatusInfo } from "./port.js";
 import { WebProxyLauncher } from "./launcher/WebProxyLauncher.js";
-import { ElectronCdpLauncher } from "./launcher/ElectronCdpLauncher.js";
+import { ElectronCdpLauncher, buildElectronAllowedOrigins } from "./launcher/ElectronCdpLauncher.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -414,6 +414,8 @@ export function findScriptPath(projectRoot: string): string {
 
 export interface CdpInjectionWatchOptions {
   companionPort?: number;
+  allowedOrigins?: readonly string[];
+  targetFilter?: InjectOverlayOptions["targetFilter"];
   pollIntervalMs?: number;
   signal?: AbortSignal;
   injectFn?: (
@@ -436,6 +438,8 @@ export async function startCdpInjectionWatch(
     typeof optionsOrCompanionPort === "number"
       ? optionsOrCompanionPort
       : options?.companionPort;
+  const allowedOrigins = options?.allowedOrigins;
+  const targetFilter = options?.targetFilter;
   const rawInterval = options?.pollIntervalMs;
   const intervalMs =
     typeof rawInterval === "number" && Number.isFinite(rawInterval) && rawInterval > 0
@@ -460,7 +464,13 @@ export async function startCdpInjectionWatch(
     isPolling = true;
     try {
       const injectOptions: InjectOverlayOptions | undefined =
-        companionPort !== undefined ? { companionPort } : undefined;
+        companionPort !== undefined || allowedOrigins !== undefined || targetFilter !== undefined
+          ? {
+              ...(companionPort !== undefined ? { companionPort } : {}),
+              ...(allowedOrigins !== undefined ? { allowedOrigins } : {}),
+              ...(targetFilter !== undefined ? { targetFilter } : {}),
+            }
+          : undefined;
       const injectedCount = await injectFn(debugPort, scriptWithPort, injectOptions);
       if (injectedCount > 0 && !isInjected) {
         console.log(`[HoverSource] Successfully connected and injected into ${injectedCount} target(s).`);
@@ -601,12 +611,13 @@ async function startCompanionServerWithRetry(
   initialPort: number,
   projectRoot: string,
   debugPort: number,
-  excludePorts: number[] = []
+  excludePorts: number[] = [],
+  allowedOrigins?: readonly string[]
 ): Promise<number> {
   const { port } = await bindServerWithRetry(
     (portToBind) =>
       new Promise<http.Server>((resolve, reject) => {
-        const srv = startCompanionServer({ port: portToBind, projectRoot, debugPort });
+        const srv = startCompanionServer({ port: portToBind, projectRoot, debugPort, allowedOrigins });
         const onListening = () => {
           srv.off("error", onError);
           resolve(srv);
@@ -691,8 +702,48 @@ function extractUrlPort(urlStr: string): number {
   return parsed.protocol === "https:" ? 443 : 80;
 }
 
-async function main() {
-  const { args, subcommand, positionals } = parseCliArgs(process.argv.slice(2));
+export function resolveMainDebugPortPlan(opts: {
+  isElectron: boolean;
+  resolvedDebugPortFromProbe?: number;
+  debugPort: number;
+  explicitDebugPort: boolean;
+  expectedDevPort?: number;
+}): { resolvedDebugPort: number; excludeForCompanion: number[] } {
+  const resolvedDebugPort = opts.isElectron
+    ? (opts.resolvedDebugPortFromProbe ?? opts.debugPort)
+    : (opts.explicitDebugPort ? opts.debugPort : 0);
+  const excludeForCompanion = [opts.expectedDevPort, resolvedDebugPort].filter(
+    (p): p is number => typeof p === "number" && p > 0
+  );
+  return { resolvedDebugPort, excludeForCompanion };
+}
+
+export interface CliMainDeps {
+  runDashboardCommand?: typeof runDashboardCommand;
+  handleRestartSubcommand?: typeof handleRestartSubcommand;
+  startCompanionServerWithRetry?: typeof startCompanionServerWithRetry;
+  checkHasStartScript?: typeof checkHasStartScript;
+  resolveCompanionPort?: typeof resolveCompanionPort;
+  checkForUpdate?: typeof checkForUpdate;
+  loadMergedConfig?: typeof loadMergedConfig;
+  exit?: (code?: number) => void;
+}
+
+export async function main(
+  argv = process.argv.slice(2),
+  deps: CliMainDeps = {}
+): Promise<void> {
+  const runDashboardCommandFn = deps.runDashboardCommand ?? runDashboardCommand;
+  const handleRestartSubcommandFn = deps.handleRestartSubcommand ?? handleRestartSubcommand;
+  const startCompanionServerWithRetryFn =
+    deps.startCompanionServerWithRetry ?? startCompanionServerWithRetry;
+  const checkHasStartScriptFn = deps.checkHasStartScript ?? checkHasStartScript;
+  const resolveCompanionPortFn = deps.resolveCompanionPort ?? resolveCompanionPort;
+  const checkForUpdateFn = deps.checkForUpdate ?? checkForUpdate;
+  const loadMergedConfigFn = deps.loadMergedConfig ?? loadMergedConfig;
+  const exitFn = deps.exit ?? ((code?: number) => process.exit(code));
+
+  const { args, subcommand, positionals } = parseCliArgs(argv);
   setupConsoleMonkeypatch({
     stderrOnly: Boolean(args.json),
     noColor: Boolean(args["no-color"] || args.json),
@@ -719,7 +770,7 @@ async function main() {
     return;
   }
 
-  void checkForUpdate({
+  void checkForUpdateFn({
     currentVersion: getCliVersion(),
     json: Boolean(args.json),
     quiet: Boolean(args.quiet),
@@ -730,20 +781,22 @@ async function main() {
   });
 
   const projectRoot = validateSafePath(path.resolve(String(args.root || args.r || ".")));
-  const mergedConfig = loadMergedConfig(projectRoot);
+  const mergedConfig = loadMergedConfigFn(projectRoot);
   let portPrefs;
   try {
     portPrefs = resolvePortPrecedence(args, mergedConfig);
   } catch (err) {
     if (err instanceof CliUsageError) {
       console.error(err.message);
-      process.exit(err.exitCode);
+      exitFn(err.exitCode);
+      return;
     }
     throw err;
   }
 
   const requestedPort = portPrefs.companionPort;
   const debugPort = portPrefs.debugPort;
+  const nonElectronDebugPort = portPrefs.explicitDebugPort ? debugPort : 0;
 
   const targetArg = (args.target || args.t) as string | undefined;
   const execArg = (args.exec || args.e || subcommand) as string | undefined;
@@ -760,34 +813,39 @@ async function main() {
   }
 
   if (subcommand === "dashboard" || (!targetArg && !execArg && Boolean(args.dashboard || args.d))) {
-    const result = await runDashboardCommand({
+    const result = await runDashboardCommandFn({
       requestedPort,
       projectRoot,
-      debugPort,
+      debugPort: nonElectronDebugPort,
       json: Boolean(args.json),
       noOpen: Boolean(args["no-open"]),
     });
     if (!result.keepAlive) {
-      process.exit(result.exitCode);
+      exitFn(result.exitCode);
+      return;
     }
     return;
   }
 
-  const hasStartScript = checkHasStartScript(projectRoot);
+  const hasStartScript = checkHasStartScriptFn(projectRoot);
 
   if (subcommand === "restart") {
-    await handleRestartSubcommand(requestedPort, projectRoot, debugPort);
+    await handleRestartSubcommandFn(requestedPort, projectRoot, nonElectronDebugPort);
     return;
   }
 
   if (subcommand === "start" && !hasStartScript) {
     console.log(`[HoverSource] Starting companion server...`);
-    const candidatePort = await resolveCompanionPort({
+    const candidatePort = await resolveCompanionPortFn({
       requestedPort,
       projectRoot,
       conflictPolicy: portPrefs.companionConflict,
     });
-    const serverPort = await startCompanionServerWithRetry(candidatePort, projectRoot, debugPort);
+    const serverPort = await startCompanionServerWithRetryFn(
+      candidatePort,
+      projectRoot,
+      nonElectronDebugPort
+    );
     console.log(`[HoverSource] Companion server running on port ${serverPort}.`);
 
     if (args.dashboard || args.d) {
@@ -806,7 +864,8 @@ async function main() {
     if (subcommand) {
       resolvedExec = resolveSubcommand(subcommand, projectRoot);
       if (!resolvedExec) {
-        process.exit(1);
+        exitFn(1);
+        return;
       }
     } else {
       resolvedExec = {
@@ -824,30 +883,35 @@ async function main() {
         ? detectDevServerPort(projectRoot, resolvedExec.execCommand)
         : undefined);
 
-  const resolvedDebugPort = resolvedExec?.isElectron
+  const resolvedDebugPortFromProbe = resolvedExec?.isElectron
     ? await resolveDebugPort({
         debugPort,
         projectRoot,
         excludePorts: expectedDevPort !== undefined ? [expectedDevPort] : [],
       })
-    : debugPort;
+    : undefined;
 
-  const excludeForCompanion = [expectedDevPort, resolvedDebugPort].filter(
-    (p): p is number => p !== undefined
-  );
+  const { resolvedDebugPort, excludeForCompanion } = resolveMainDebugPortPlan({
+    isElectron: Boolean(resolvedExec?.isElectron),
+    resolvedDebugPortFromProbe,
+    debugPort,
+    explicitDebugPort: portPrefs.explicitDebugPort,
+    expectedDevPort,
+  });
 
   console.log(`[HoverSource] Starting...`);
-  const candidatePort = await resolveCompanionPort({
+  const candidatePort = await resolveCompanionPortFn({
     requestedPort,
     projectRoot,
     excludePorts: excludeForCompanion,
     conflictPolicy: portPrefs.companionConflict,
   });
-  const serverPort = await startCompanionServerWithRetry(
+  const serverPort = await startCompanionServerWithRetryFn(
     candidatePort,
     projectRoot,
     resolvedDebugPort,
-    excludeForCompanion
+    excludeForCompanion,
+    resolvedExec?.isElectron ? buildElectronAllowedOrigins(expectedDevPort) : undefined
   );
   console.log(`[HoverSource] Companion server running on port ${serverPort}.`);
 
@@ -861,7 +925,7 @@ async function main() {
     await runProxyMode(safeTarget, serverPort, args, {
       proxyPort: portPrefs.proxyPort,
       excludePorts: [serverPort, expectedDevPort, resolvedDebugPort].filter(
-        (p): p is number => p !== undefined
+        (p): p is number => typeof p === "number" && p > 0
       ),
     });
   } else if (execArg) {
@@ -935,9 +999,11 @@ Configuration (.hoversourcerc):
 `);
 }
 
-try {
-  await main();
-} catch (err) {
-  console.error(`[HoverSource] CLI Fatal Error:`, err);
-  process.exit(1);
+if (!process.env.VITEST) {
+  try {
+    await main();
+  } catch (err) {
+    console.error(`[HoverSource] CLI Fatal Error:`, err);
+    process.exit(1);
+  }
 }

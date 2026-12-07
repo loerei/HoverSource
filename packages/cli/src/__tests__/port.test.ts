@@ -8,6 +8,7 @@ import {
   parseNetstatListeningPid,
   resolvePortPrecedence,
   probeCompanionStatus,
+  probeCdpBrowserOwner,
   resolveCompanionPort,
   resolveDebugPort,
   resolveDevServerPort,
@@ -52,6 +53,7 @@ describe("Port Resolution & Precedence", () => {
       expect(defaults).toEqual({
         companionPort: 7300,
         debugPort: 9222,
+        explicitDebugPort: false,
         proxyPort: undefined,
         devPort: undefined,
         companionConflict: "shift",
@@ -74,6 +76,7 @@ describe("Port Resolution & Precedence", () => {
       expect(fromConfig).toEqual({
         companionPort: 7400,
         debugPort: 9333,
+        explicitDebugPort: false,
         proxyPort: 15173,
         devPort: 5173,
         companionConflict: "takeover",
@@ -102,6 +105,7 @@ describe("Port Resolution & Precedence", () => {
       expect(fromCli).toEqual({
         companionPort: 7500,
         debugPort: 9444,
+        explicitDebugPort: true,
         proxyPort: 18080,
         devPort: 4173,
         companionConflict: "fail",
@@ -333,7 +337,10 @@ describe("Port Resolution & Precedence", () => {
 
   describe("Zero-prompt debugPort & Electron devPort resolution", () => {
     it("auto-shifts debugPort when occupied by another listener without prompting", async () => {
-      const server = net.createServer();
+      const sockets: net.Socket[] = [];
+      const server = net.createServer((sock) => {
+        sockets.push(sock);
+      });
       await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
       const occupiedPort = (server.address() as net.AddressInfo).port;
 
@@ -346,9 +353,75 @@ describe("Port Resolution & Precedence", () => {
 
         expect(resolved).not.toBe(occupiedPort);
       } finally {
+        for (const s of sockets) s.destroy();
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
     }, 15_000);
+
+    it("shifts debugPort without calling isZombieOfProjectFn or killProcessFn when occupied by a non-Electron browser", async () => {
+      const isPortFreeFn = vi.fn().mockResolvedValue(false);
+      const probeCdpOwnerFn = vi.fn().mockResolvedValue({
+        occupied: true,
+        browser: "Chrome/134.0.0.0",
+        isElectron: false,
+      });
+      const getPidUsingPortFn = vi.fn().mockResolvedValue(12345);
+      const isZombieOfProjectFn = vi.fn().mockResolvedValue(true);
+      const killProcessFn = vi.fn().mockResolvedValue(true);
+      const findFreePortFn = vi.fn().mockResolvedValue(9223);
+
+      const resolved = await resolveDebugPort({
+        debugPort: 9222,
+        projectRoot: "D:\\MyProject",
+        excludePorts: [7300],
+        isPortFreeFn,
+        probeCdpOwnerFn,
+        getPidUsingPortFn,
+        isZombieOfProjectFn,
+        killProcessFn,
+        findFreePortFn,
+      });
+
+      expect(resolved).toBe(9223);
+      expect(probeCdpOwnerFn).toHaveBeenCalledWith(9222, undefined);
+      expect(getPidUsingPortFn).not.toHaveBeenCalled();
+      expect(isZombieOfProjectFn).not.toHaveBeenCalled();
+      expect(killProcessFn).not.toHaveBeenCalled();
+      expect(findFreePortFn).toHaveBeenCalledWith(9223, [7300, 9222]);
+    });
+
+    it("invokes getPidUsingPortFn and isZombieOfProjectFn when port owner is Electron", async () => {
+      const isPortFreeFn = vi
+        .fn()
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+      const probeCdpOwnerFn = vi.fn().mockResolvedValue({
+        occupied: true,
+        browser: "Electron/35.0.0",
+        isElectron: true,
+      });
+      const getPidUsingPortFn = vi.fn().mockResolvedValue(54321);
+      const isZombieOfProjectFn = vi.fn().mockResolvedValue(true);
+      const killProcessFn = vi.fn().mockResolvedValue(true);
+      const findFreePortFn = vi.fn().mockResolvedValue(9223);
+
+      const resolved = await resolveDebugPort({
+        debugPort: 9222,
+        projectRoot: "D:\\MyProject",
+        isPortFreeFn,
+        probeCdpOwnerFn,
+        getPidUsingPortFn,
+        isZombieOfProjectFn,
+        killProcessFn,
+        findFreePortFn,
+      });
+
+      expect(resolved).toBe(9222);
+      expect(getPidUsingPortFn).toHaveBeenCalledWith(9222);
+      expect(isZombieOfProjectFn).toHaveBeenCalledWith(54321, "D:\\MyProject");
+      expect(killProcessFn).toHaveBeenCalledWith(54321, 9222);
+      expect(findFreePortFn).not.toHaveBeenCalled();
+    });
 
     it("fails fast in Electron mode when devPort is occupied externally and autoResolve is false", async () => {
       const server = net.createServer();
@@ -382,6 +455,104 @@ describe("Port Resolution & Precedence", () => {
 
       const noUrlLog = "\x1b[33mCompiling modules...\x1b[39m";
       expect(extractListeningPortFromOutput(noUrlLog, [7300])).toBeUndefined();
+    });
+  });
+
+  describe("probeCdpBrowserOwner", () => {
+    it("identifies Chrome, Electron via User-Agent, and Electron via Browser", async () => {
+      const chromeSrv = await listenEphemeralHttp((req, res) => {
+        if (req.url === "/json/version") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ Browser: "Chrome/134.0.0.0", "User-Agent": "Mozilla/5.0 Chrome/134.0.0.0" }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      serversToClose.push(chromeSrv.server);
+
+      const electronUaSrv = await listenEphemeralHttp((req, res) => {
+        if (req.url === "/json/version") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              Browser: "Chrome/134.0.0.0",
+              "User-Agent": "Mozilla/5.0 Electron/35.0.0 Chrome/134.0.0.0",
+            })
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      serversToClose.push(electronUaSrv.server);
+
+      const electronBrowserSrv = await listenEphemeralHttp((req, res) => {
+        if (req.url === "/json/version") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ Browser: "Electron/35.0.0" }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      serversToClose.push(electronBrowserSrv.server);
+
+      expect(await probeCdpBrowserOwner(chromeSrv.port)).toEqual({
+        occupied: true,
+        browser: "Chrome/134.0.0.0",
+        isElectron: false,
+      });
+      expect(await probeCdpBrowserOwner(electronUaSrv.port)).toEqual({
+        occupied: true,
+        browser: "Chrome/134.0.0.0",
+        isElectron: true,
+      });
+      expect(await probeCdpBrowserOwner(electronBrowserSrv.port)).toEqual({
+        occupied: true,
+        browser: "Electron/35.0.0",
+        isElectron: true,
+      });
+    });
+
+    it("returns unoccupied for invalid ports, connection refused, invalid JSON, oversized bodies, and premature socket close", async () => {
+      for (const badPort of [0, -1, Number.NaN, 65536]) {
+        expect(await probeCdpBrowserOwner(badPort)).toEqual({ occupied: false, isElectron: false });
+      }
+
+      // Closed port (ECONNREFUSED)
+      const tmpSrv = net.createServer();
+      await new Promise<void>((resolve) => tmpSrv.listen(0, "127.0.0.1", () => resolve()));
+      const closedPort = (tmpSrv.address() as net.AddressInfo).port;
+      await new Promise<void>((resolve) => tmpSrv.close(() => resolve()));
+      expect(await probeCdpBrowserOwner(closedPort)).toEqual({ occupied: false, isElectron: false });
+
+      // Invalid JSON
+      const badJsonSrv = await listenEphemeralHttp((_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("{not-valid-json");
+      });
+      serversToClose.push(badJsonSrv.server);
+      expect(await probeCdpBrowserOwner(badJsonSrv.port)).toEqual({ occupied: false, isElectron: false });
+
+      // Oversized (> 64 KiB)
+      const hugeSrv = await listenEphemeralHttp((_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ Browser: "Chrome/134.0.0.0", pad: "x".repeat(70 * 1024) }));
+      });
+      serversToClose.push(hugeSrv.server);
+      expect(await probeCdpBrowserOwner(hugeSrv.port)).toEqual({ occupied: false, isElectron: false });
+
+      // Premature mid-body socket close
+      const dropSrv = await listenEphemeralHttp((_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.flushHeaders();
+        res.socket?.destroy();
+      });
+      serversToClose.push(dropSrv.server);
+      const start = Date.now();
+      expect(await probeCdpBrowserOwner(dropSrv.port, 3000)).toEqual({ occupied: false, isElectron: false });
+      expect(Date.now() - start).toBeLessThan(1500);
     });
   });
 });

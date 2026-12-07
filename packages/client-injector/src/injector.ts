@@ -1,7 +1,7 @@
 import http from "node:http";
 import WebSocket from "ws";
 
-interface CdpTarget {
+export interface CdpTarget {
   id: string;
   title: string;
   type: string;
@@ -9,13 +9,18 @@ interface CdpTarget {
   webSocketDebuggerUrl: string;
 }
 
-export interface InjectOverlayOptions {
+export interface TargetFilterOptions {
+  allowedOrigins?: readonly string[];
+  targetFilter?: (target: CdpTarget) => boolean;
+}
+
+export interface InjectOverlayOptions extends TargetFilterOptions {
   companionPort?: number;
   requestTimeoutMs?: number;
   setupTimeoutMs?: number;
 }
 
-export interface BroadcastTargetOptions {
+export interface BroadcastTargetOptions extends TargetFilterOptions {
   ephemeralCloseTimeoutMs?: number;
 }
 
@@ -1088,20 +1093,49 @@ function isAlreadyInjected(wsUrl: string): Promise<boolean> {
   });
 }
 
-function isInjectableTarget(target: CdpTarget): boolean {
-  return (
+function isInjectableTarget(target: CdpTarget, options?: TargetFilterOptions): boolean {
+  const isBaseInjectable =
     target.type === "page" ||
     target.type === "webview" ||
     target.type === "background_page" ||
     target.url.startsWith("http") ||
-    target.url.startsWith("file")
-  );
+    target.url.startsWith("file");
+
+  if (!isBaseInjectable) {
+    return false;
+  }
+
+  if (options?.targetFilter && !options.targetFilter(target)) {
+    return false;
+  }
+
+  if (options?.allowedOrigins && options.allowedOrigins.length > 0) {
+    const normalizedAllowedOrigins = new Set<string>();
+    for (const origin of options.allowedOrigins) {
+      const normalized = deriveTrustedOrigin(origin);
+      if (normalized) {
+        normalizedAllowedOrigins.add(normalized);
+      }
+    }
+    if (normalizedAllowedOrigins.size === 0) {
+      return false;
+    }
+    const targetOrigin = deriveTrustedOrigin(target.url);
+    if (!targetOrigin || !normalizedAllowedOrigins.has(targetOrigin)) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
-async function getInjectableTargets(port: number): Promise<CdpTarget[]> {
+async function getInjectableTargets(
+  port: number,
+  options?: TargetFilterOptions
+): Promise<CdpTarget[]> {
   const listUrl = `http://127.0.0.1:${port}/json`;
   const targets = await fetchJson<CdpTarget[]>(listUrl);
-  return targets.filter(isInjectableTarget);
+  return targets.filter((target) => isInjectableTarget(target, options));
 }
 
 export async function injectOverlayScript(
@@ -1109,6 +1143,10 @@ export async function injectOverlayScript(
   scriptContent: string,
   optionsOrCompanionPort?: number | InjectOverlayOptions
 ): Promise<number> {
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    return 0;
+  }
+
   const startEpoch = sessionEpoch;
   const options = typeof optionsOrCompanionPort === "object" && optionsOrCompanionPort !== null
     ? optionsOrCompanionPort
@@ -1118,7 +1156,7 @@ export async function injectOverlayScript(
   const setupTimeoutMs = clampPositiveTimeout(options?.setupTimeoutMs, DEFAULT_SETUP_TIMEOUT_MS);
 
   const listUrl = `http://127.0.0.1:${port}/json`;
-  const validTargets = await getInjectableTargets(port);
+  const validTargets = await getInjectableTargets(port, options);
 
   if (validTargets.length === 0) {
     throw new Error(`No injectable targets found at ${listUrl}`);
@@ -1287,12 +1325,16 @@ export async function broadcastToTargets(
   scriptContent: string,
   options?: BroadcastTargetOptions
 ): Promise<void> {
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    return;
+  }
+
   try {
     const ephemeralCloseTimeoutMs = clampPositiveTimeout(
       options?.ephemeralCloseTimeoutMs,
       DEFAULT_EPHEMERAL_CLOSE_TIMEOUT_MS
     );
-    const validTargets = await getInjectableTargets(port);
+    const validTargets = await getInjectableTargets(port, options);
     const tasks: Promise<unknown>[] = [];
 
     for (const target of validTargets) {

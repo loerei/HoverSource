@@ -45,9 +45,54 @@ export function createElectronCdpCleanup(deps: {
   return cleanup;
 }
 
+export function buildElectronAllowedOrigins(devPort?: number): string[] {
+  const origins = ["file://"];
+  if (typeof devPort === "number" && Number.isInteger(devPort) && devPort > 0 && devPort <= 65535) {
+    origins.push(
+      `http://localhost:${devPort}`,
+      `http://127.0.0.1:${devPort}`,
+      `http://[::1]:${devPort}`
+    );
+  }
+  return origins;
+}
+
+export interface ElectronCdpLauncherDeps {
+  detectDevServerPortFn?: typeof detectDevServerPort;
+  resolveDevServerPortFn?: typeof resolveDevServerPort;
+  spawnFn?: typeof spawn;
+  findScriptPathFn?: typeof findScriptPath;
+  readFileSyncFn?: (filePath: string, encoding: BufferEncoding) => string;
+  loadMergedConfigFn?: typeof loadMergedConfig;
+  generateStaticHtmlMapFn?: (
+    projectRoot: string,
+    options?: { include?: string[]; ignore?: string[]; respectGitignore?: boolean }
+  ) => unknown;
+  startCdpInjectionWatchFn?: typeof startCdpInjectionWatch;
+  processEvents?: Pick<NodeJS.EventEmitter, "once" | "removeListener">;
+  exit?: (code?: number) => void;
+}
+
 export class ElectronCdpLauncher implements AppLauncher {
+  constructor(private readonly deps: ElectronCdpLauncherDeps = {}) {}
+
   async launch(config: LaunchConfig): Promise<void> {
     const { execCommand, projectRoot, serverPort, debugPort, args } = config;
+    const detectDevServerPortFn = this.deps.detectDevServerPortFn ?? detectDevServerPort;
+    const resolveDevServerPortFn = this.deps.resolveDevServerPortFn ?? resolveDevServerPort;
+    const spawnFn = this.deps.spawnFn ?? spawn;
+    const findScriptPathFn = this.deps.findScriptPathFn ?? findScriptPath;
+    const readFileSyncFn =
+      this.deps.readFileSyncFn ??
+      ((filePath: string, encoding: BufferEncoding) => fs.readFileSync(filePath, encoding));
+    const loadMergedConfigFn = this.deps.loadMergedConfigFn ?? loadMergedConfig;
+    const generateStaticHtmlMapFn =
+      this.deps.generateStaticHtmlMapFn ??
+      ((root: string, options?: { include?: string[]; ignore?: string[]; respectGitignore?: boolean }) =>
+        new StaticContextResolver().generateStaticHtmlMap(root, options));
+    const startCdpInjectionWatchFn = this.deps.startCdpInjectionWatchFn ?? startCdpInjectionWatch;
+    const processEvents = this.deps.processEvents ?? process;
+    const exit = this.deps.exit;
 
     const { command, args: cmdArgs } = parseCommand(execCommand);
     const resolvedCmd = resolveWindowsCommand(validateSafeCommand(command));
@@ -55,8 +100,8 @@ export class ElectronCdpLauncher implements AppLauncher {
     const autoResolve = config.autoResolve ?? (args["auto-resolve"] === true);
 
     // Check if the dev server port is occupied and resolve it
-    const devPort = config.devPort ?? detectDevServerPort(projectRoot, execCommand);
-    const devResult = await resolveDevServerPort({
+    const devPort = config.devPort ?? detectDevServerPortFn(projectRoot, execCommand);
+    const devResult = await resolveDevServerPortFn({
       projectRoot,
       execCommand,
       expectedPort: devPort,
@@ -75,13 +120,13 @@ export class ElectronCdpLauncher implements AppLauncher {
 
     const useShell = process.platform === "win32";
     const child = useShell
-      ? spawn([resolvedCmd, ...cmdArgs].join(" "), {
+      ? spawnFn([resolvedCmd, ...cmdArgs].join(" "), {
           shell: true,
           env,
           cwd: validateSafePath(projectRoot),
           stdio: "inherit",
         })
-      : spawn(resolvedCmd, cmdArgs, {
+      : spawnFn(resolvedCmd, cmdArgs, {
           shell: false,
           env,
           cwd: validateSafePath(projectRoot),
@@ -93,14 +138,13 @@ export class ElectronCdpLauncher implements AppLauncher {
       console.error(`[HoverSource] Exec command failed to start: ${err.message}`);
     });
 
-    const scriptPath = findScriptPath(projectRoot);
-    const scriptContent = fs.readFileSync(validateSafePath(scriptPath), "utf-8");
+    const scriptPath = findScriptPathFn(projectRoot);
+    const scriptContent = readFileSyncFn(validateSafePath(scriptPath), "utf-8");
     const portBootstrap = `globalThis.__HOVERSOURCE_PORT__ = ${serverPort};\n`;
     let htmlBootstrap = "";
     try {
-      const staticResolver = new StaticContextResolver();
-      const mergedConfig = loadMergedConfig(projectRoot);
-      const htmlMap = staticResolver.generateStaticHtmlMap(projectRoot, {
+      const mergedConfig = loadMergedConfigFn(projectRoot);
+      const htmlMap = generateStaticHtmlMapFn(projectRoot, {
         include: mergedConfig.include,
         ignore: mergedConfig.ignore,
         respectGitignore: mergedConfig.respectGitignore,
@@ -117,12 +161,14 @@ export class ElectronCdpLauncher implements AppLauncher {
     createElectronCdpCleanup({
       watchAbort,
       closeSessions: closeAllCdpSessions,
-      processEvents: process,
+      processEvents,
+      exit,
       child,
     });
 
-    void startCdpInjectionWatch(debugPort, scriptWithPort, {
+    void startCdpInjectionWatchFn(debugPort, scriptWithPort, {
       companionPort: serverPort,
+      allowedOrigins: buildElectronAllowedOrigins(devPort),
       signal: watchAbort.signal,
     });
   }

@@ -1,5 +1,12 @@
 # @hoversource/companion-server
 
+## 1.1.2
+
+### Patch Changes
+
+- @hoversource/client-injector@1.1.2
+  - @hoversource/overlay-core@1.1.2
+
 ## 1.1.1
 
 ### Patch Changes

@@ -1,9 +1,13 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import net from "net";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { closeAllCdpSessions } from "@hoversource/client-injector";
 import {
   isPortFree,
   findFreePort,
+  findScriptPath,
   resolveCompanionPort,
   startCdpInjectionWatch,
   resolveMainDebugPortPlan,
@@ -376,5 +380,13 @@ describe("showHelp", () => {
     expect(output).toContain("-V, --version");
     expect(output).toContain("update [--dry-run]");
     expect(getCliVersion()).toMatch(/^\d+\.\d+\.\d+/);
+  });
+});
+
+describe("findScriptPath", () => {
+  it("resolves overlay.bundle.js via @hoversource/overlay-core even for external projectRoot", () => {
+    const resolved = findScriptPath(os.tmpdir());
+    expect(path.basename(resolved)).toBe("overlay.bundle.js");
+    expect(fs.existsSync(resolved)).toBe(true);
   });
 });

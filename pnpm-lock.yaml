@@ -16,13 +16,13 @@ importers:
         version: 20.19.43
       '@vitest/coverage-v8':
         specifier: ^4.1.9
-        version: 4.1.9(vitest@4.1.9)
+        version: 4.1.9(vite@8.1.3(@types/node@20.19.43)(esbuild@0.20.2)(yaml@2.9.1))(vitest@4.1.9)
       typescript:
         specifier: ^5.3.3
         version: 5.9.3
       vitest:
         specifier: ^4.1.9
-        version: 4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(yaml@2.9.1))
+        version: 4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(esbuild@0.20.2)(yaml@2.9.1))
 
   packages/babel-plugin-react:
     dependencies:
@@ -42,10 +42,13 @@ importers:
       '@hoversource/companion-server':
         specifier: workspace:*
         version: link:../companion-server
+      '@hoversource/overlay-core':
+        specifier: workspace:*
+        version: link:../overlay-core
     devDependencies:
       vitest:
         specifier: ^4.1.8
-        version: 4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(yaml@2.9.1))
+        version: 4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(esbuild@0.20.2)(yaml@2.9.1))
 
   packages/client-injector:
     dependencies:
@@ -58,17 +61,20 @@ importers:
         version: 8.18.1
       vitest:
         specifier: ^4.1.9
-        version: 4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(yaml@2.9.1))
+        version: 4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(esbuild@0.20.2)(yaml@2.9.1))
 
   packages/companion-server:
     dependencies:
       '@hoversource/client-injector':
         specifier: workspace:*
         version: link:../client-injector
+      '@hoversource/overlay-core':
+        specifier: workspace:*
+        version: link:../overlay-core
     devDependencies:
       vitest:
         specifier: ^4.1.8
-        version: 4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(yaml@2.9.1))
+        version: 4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(esbuild@0.20.2)(yaml@2.9.1))
 
   packages/overlay-core:
     dependencies:
@@ -84,13 +90,13 @@ importers:
         version: 21.0.4
       vitest:
         specifier: ^4.1.8
-        version: 4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(yaml@2.9.1))
+        version: 4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(esbuild@0.20.2)(yaml@2.9.1))
 
   packages/source-resolver:
     devDependencies:
       vitest:
         specifier: ^4.1.8
-        version: 4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(yaml@2.9.1))
+        version: 4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(esbuild@0.20.2)(yaml@2.9.1))
 
 packages:
 
@@ -1511,7 +1517,7 @@ snapshots:
     dependencies:
       '@types/node': 20.19.43
 
-  '@vitest/coverage-v8@4.1.9(vitest@4.1.9)':
+  '@vitest/coverage-v8@4.1.9(vite@8.1.3(@types/node@20.19.43)(esbuild@0.20.2)(yaml@2.9.1))(vitest@4.1.9)':
     dependencies:
       '@bcoe/v8-coverage': 1.0.2
       '@vitest/utils': 4.1.9
@@ -1523,7 +1529,9 @@ snapshots:
       obug: 2.1.3
       std-env: 4.1.0
       tinyrainbow: 3.1.0
-      vitest: 4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(yaml@2.9.1))
+      vitest: 4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(esbuild@0.20.2)(yaml@2.9.1))
+    transitivePeerDependencies:
+      - vite
 
   '@vitest/expect@4.1.9':
     dependencies:
@@ -1534,7 +1542,7 @@ snapshots:
       chai: 6.2.2
       tinyrainbow: 3.1.0
 
-  '@vitest/mocker@4.1.9(vite@8.1.3(@types/node@20.19.43)(yaml@2.9.1))':
+  '@vitest/mocker@4.1.9(vite@8.1.3(@types/node@20.19.43)(esbuild@0.20.2)(yaml@2.9.1))':
     dependencies:
       '@vitest/spy': 4.1.9
       estree-walker: 3.0.3
@@ -1875,7 +1883,7 @@ snapshots:
   vite@8.1.3(@types/node@20.19.43)(esbuild@0.20.2)(yaml@2.9.1):
     dependencies:
       lightningcss: 1.32.0
-      picomatch: 4.0.5
+      picomatch: 4.0.7
       postcss: 8.5.16
       rolldown: 1.1.4
       tinyglobby: 0.2.17
@@ -1885,10 +1893,10 @@ snapshots:
       fsevents: 2.3.3
       yaml: 2.9.1
 
-  vitest@4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(yaml@2.9.1)):
+  vitest@4.1.9(@types/node@20.19.43)(@vitest/coverage-v8@4.1.9)(happy-dom@21.0.4)(vite@8.1.3(@types/node@20.19.43)(esbuild@0.20.2)(yaml@2.9.1)):
     dependencies:
       '@vitest/expect': 4.1.9
-      '@vitest/mocker': 4.1.9(vite@8.1.3(@types/node@20.19.43)(yaml@2.9.1))
+      '@vitest/mocker': 4.1.9(vite@8.1.3(@types/node@20.19.43)(esbuild@0.20.2)(yaml@2.9.1))
       '@vitest/pretty-format': 4.1.9
       '@vitest/runner': 4.1.9
       '@vitest/snapshot': 4.1.9
@@ -1909,7 +1917,7 @@ snapshots:
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@types/node': 20.19.43
-      '@vitest/coverage-v8': 4.1.9(vitest@4.1.9)
+      '@vitest/coverage-v8': 4.1.9(vite@8.1.3(@types/node@20.19.43)(esbuild@0.20.2)(yaml@2.9.1))(vitest@4.1.9)
       happy-dom: 21.0.4
     transitivePeerDependencies:
       - msw

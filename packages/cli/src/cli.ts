@@ -10,6 +10,7 @@ import net from "node:net";
 import http from "node:http";
 import https from "node:https";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { restoreLeftoverPatches } from "./utils/patchState.js";
 import { setupConsoleMonkeypatch } from "./utils/logger.js";
 import { parseCliArgs } from "./args.js";
@@ -395,6 +396,16 @@ export function resolveWindowsCommand(command: string): string {
 }
 
 export function findScriptPath(projectRoot: string): string {
+  try {
+    const require = createRequire(import.meta.url);
+    const resolved = require.resolve("@hoversource/overlay-core");
+    if (fs.existsSync(resolved)) {
+      return resolved;
+    }
+  } catch {
+    // Fall back to relative monorepo / local node_modules paths
+  }
+
   const pathsToTry = [
     path.resolve(__dirname, "../../overlay-core/dist/overlay.bundle.js"),
     path.resolve(__dirname, "../node_modules/@hoversource/overlay-core/dist/overlay.bundle.js"),

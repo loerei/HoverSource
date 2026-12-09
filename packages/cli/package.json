@@ -24,7 +24,8 @@
   },
   "dependencies": {
     "@hoversource/companion-server": "workspace:*",
-    "@hoversource/client-injector": "workspace:*"
+    "@hoversource/client-injector": "workspace:*",
+    "@hoversource/overlay-core": "workspace:*"
   },
   "devDependencies": {
     "vitest": "^4.1.8"

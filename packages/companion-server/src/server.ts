@@ -3,6 +3,7 @@ import { exec } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { broadcastToTargets, type BroadcastTargetOptions } from "@hoversource/client-injector";
 import { StaticContextResolver, StaticHtmlEntry, StaticScanOptions } from "./staticResolver.js";
 export { StaticContextResolver, StaticHtmlEntry, StaticScanOptions } from "./staticResolver.js";
@@ -89,20 +90,36 @@ function handleShutdown(req: http.IncomingMessage, res: http.ServerResponse) {
   setTimeout(() => process.exit(0), 100);
 }
 
+export function resolveOverlayBundlePath(): string {
+  try {
+    const require = createRequire(import.meta.url);
+    const resolved = require.resolve("@hoversource/overlay-core");
+    if (fs.existsSync(resolved)) {
+      return resolved;
+    }
+  } catch {
+    // Fall back to relative monorepo / local node_modules paths
+  }
+
+  const bundlePathsToTry = [
+    path.resolve(__dirname, "../../overlay-core/dist/overlay.bundle.js"),
+    path.resolve(__dirname, "../node_modules/@hoversource/overlay-core/dist/overlay.bundle.js"),
+  ];
+  for (const p of bundlePathsToTry) {
+    if (fs.existsSync(p)) {
+      return p;
+    }
+  }
+  return "";
+}
+
 function handleOverlayScript(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   config: ServerConfig,
   staticResolver: StaticContextResolver
 ) {
-  const bundlePathsToTry = [
-    path.resolve(__dirname, "../../overlay-core/dist/overlay.bundle.js"),
-    path.resolve(__dirname, "../node_modules/@hoversource/overlay-core/dist/overlay.bundle.js"),
-  ];
-  let bundlePath = "";
-  for (const p of bundlePathsToTry) {
-    if (fs.existsSync(p)) { bundlePath = p; break; }
-  }
+  const bundlePath = resolveOverlayBundlePath();
   if (!bundlePath) {
     res.writeHead(404, { "Content-Type": "text/plain" });
     res.end("overlay.bundle.js not found — run npm run build first");

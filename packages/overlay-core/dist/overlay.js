@@ -8,11 +8,110 @@ import { initInspectorMutationObserver, disconnectInspectorMutationObserver } fr
 import { createSafeFragmentFromHtml, setElementContentSafely, el } from "./safeDom.js";
 import { DEFAULT_SHORTCUTS, DEFAULT_LAYER_SCROLL_MODIFIERS, matchShortcut } from "./shortcuts.js";
 export { waitForDomBody };
+const BUILTIN_FILTER_PRESETS_FALLBACK = {
+    full: {
+        component: {
+            componentName: true,
+            elementSelector: true,
+            filePath: true,
+            framework: true,
+            dimensions: true,
+            keyStyles: true,
+            parentStyles: true,
+            layoutConstraints: true,
+            sourceComments: true,
+            sourceAttributes: true,
+        },
+        layer: { layerSummary: true, layer1: true, layer2: true, htmlStructure: true },
+        design: {
+            compInfo: true,
+            horizontalAnchor: true,
+            verticalAnchor: true,
+            layoutContext: true,
+            suggestedCss: true,
+            sourceFiles: true,
+            aiInstructions: true,
+        },
+    },
+    "source-locate": {
+        component: {
+            componentName: true,
+            elementSelector: true,
+            filePath: true,
+            framework: true,
+            dimensions: false,
+            keyStyles: false,
+            parentStyles: false,
+            layoutConstraints: false,
+            sourceComments: false,
+            sourceAttributes: false,
+        },
+        layer: { layerSummary: true, layer1: true, layer2: false, htmlStructure: false },
+        design: {
+            compInfo: true,
+            horizontalAnchor: false,
+            verticalAnchor: false,
+            layoutContext: false,
+            suggestedCss: false,
+            sourceFiles: true,
+            aiInstructions: false,
+        },
+    },
+    "layout-styles": {
+        component: {
+            componentName: true,
+            elementSelector: true,
+            filePath: true,
+            framework: false,
+            dimensions: true,
+            keyStyles: true,
+            parentStyles: true,
+            layoutConstraints: true,
+            sourceComments: false,
+            sourceAttributes: false,
+        },
+        layer: { layerSummary: true, layer1: true, layer2: true, htmlStructure: true },
+        design: {
+            compInfo: true,
+            horizontalAnchor: true,
+            verticalAnchor: true,
+            layoutContext: true,
+            suggestedCss: true,
+            sourceFiles: false,
+            aiInstructions: false,
+        },
+    },
+    minimal: {
+        component: {
+            componentName: true,
+            elementSelector: true,
+            filePath: true,
+            framework: false,
+            dimensions: false,
+            keyStyles: false,
+            parentStyles: false,
+            layoutConstraints: false,
+            sourceComments: false,
+            sourceAttributes: false,
+        },
+        layer: { layerSummary: true, layer1: false, layer2: false, htmlStructure: false },
+        design: {
+            compInfo: true,
+            horizontalAnchor: false,
+            verticalAnchor: false,
+            layoutContext: false,
+            suggestedCss: false,
+            sourceFiles: true,
+            aiInstructions: false,
+        },
+    },
+};
 export class OverlayEngine {
     static launchEpoch = 0;
     static activeInstance = null;
     static activeLaunchPromise = null;
     config = null;
+    currentProject = null;
     shadowHost = null;
     shadowRoot = null;
     container = null;
@@ -21,6 +120,16 @@ export class OverlayEngine {
     filterPanel = null;
     isFilterPanelVisible = false;
     currentMetadataTypeIndex = 0;
+    filterSaveTarget = "local";
+    filterPresetsCatalog = null;
+    isSaveFilterPresetOpen = false;
+    savePresetError = null;
+    filterSaveError = null;
+    filterSaveWarning = null;
+    retryLastFilterSave = null;
+    configSaveSeq = 0;
+    pendingSaveCount = 0;
+    activeDragCleanup = null;
     parentHighlightElements = [];
     uiVisible = true;
     isFrozen = false;
@@ -135,20 +244,56 @@ export class OverlayEngine {
     }
     handleConfigUpdate(newConfig) {
         console.log("[HoverSource] Live reloading config...", newConfig);
-        this.config = newConfig;
+        if (this.pendingSaveCount === 0) {
+            ++this.configSaveSeq;
+            this.filterSaveError = null;
+            this.filterSaveWarning = null;
+            this.retryLastFilterSave = null;
+            this.config = newConfig;
+        }
         const oldStyle = this.shadowRoot?.getElementById?.("hoversource-styles") ??
             this.shadowRoot?.querySelector("#hoversource-styles") ??
             document.getElementById("hoversource-styles");
         if (oldStyle)
             oldStyle.remove();
         this.initStyles();
-        this.activeMode.onConfigUpdate(newConfig);
+        this.activeMode.onConfigUpdate(this.config);
+        if (this.isFilterPanelVisible || this.filterPresetsCatalog !== null) {
+            void this.refreshFilterPresets();
+        }
+        if (this.isFilterPanelVisible) {
+            this.renderFilterPanel();
+        }
+    }
+    async refreshFilterPresets() {
+        try {
+            const data = await companionRequestJson("/filter-presets", {
+                timeoutMs: 1500,
+                signal: this.launchAbortController?.signal,
+            });
+            if (data?.presets && typeof data.presets === "object") {
+                this.filterPresetsCatalog = {
+                    presets: data.presets,
+                    sources: data.sources && typeof data.sources === "object" ? data.sources : {},
+                };
+                if (this.isFilterPanelVisible) {
+                    this.renderFilterPanel();
+                }
+            }
+        }
+        catch {
+            // Fall back cleanly to built-in catalog when companion endpoint is unavailable
+        }
     }
     async loadConfig(timeoutMs = 2000, signal) {
         try {
             const data = await companionRequestJson("/config", { timeoutMs, signal });
             if (data?.config) {
                 this.config = data.config;
+                this.currentProject =
+                    typeof data.currentProject === "string" && data.currentProject.trim().length > 0
+                        ? data.currentProject.trim()
+                        : null;
                 console.log("[HoverSource] Configuration loaded from companion server:", this.config);
                 return;
             }
@@ -448,6 +593,8 @@ export class OverlayEngine {
       .hoversource-config-panel {
         position: fixed;
         width: 280px;
+        max-height: calc(100vh - 24px);
+        overflow-y: auto;
         background: ${colors.tooltipBg};
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
@@ -465,10 +612,16 @@ export class OverlayEngine {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 6px;
         margin-bottom: 8px;
         border-bottom: 1px solid ${colors.borderSep};
         padding-bottom: 4px;
         cursor: move;
+      }
+      .hs-header-actions {
+        display: flex;
+        align-items: center;
+        gap: 4px;
       }
       .hoversource-config-panel .nav-btn {
         background: ${colors.navBg};
@@ -539,6 +692,60 @@ export class OverlayEngine {
         accent-color: ${colors.accent};
         width: 12px;
         height: 12px;
+      }
+      .hs-preset-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 8px;
+      }
+      .hs-preset-select,
+      .hs-preset-input {
+        flex: 1;
+        min-width: 0;
+        background: ${colors.navBg};
+        border: 1px solid ${colors.borderSep};
+        color: ${colors.tooltipText};
+        border-radius: 4px;
+        padding: 3px 6px;
+        font-size: 10.5px;
+        font-family: inherit;
+        outline: none;
+      }
+      .hs-preset-select option {
+        background: ${isLightTheme ? "#ffffff" : "#111827"};
+        color: ${colors.tooltipText};
+      }
+      .hs-save-preset-form {
+        margin-bottom: 8px;
+        padding: 7px 8px;
+        border: 1px solid ${colors.borderSep};
+        background: ${colors.stackBg};
+        border-radius: 6px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .hs-save-preset-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .hs-save-status-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 6px;
+      }
+      .hs-save-preset-error {
+        font-size: 9.5px;
+        color: #ef4444;
+      }
+      .hs-save-preset-warn {
+        font-size: 9.5px;
+        color: #f59e0b;
+        margin-top: 6px;
       }
     `;
         if (this.shadowRoot) {
@@ -629,14 +836,26 @@ export class OverlayEngine {
         }
     }
     handleKeyDown = (e) => {
-        const shortcuts = this.config?.shortcuts;
-        if (matchShortcut(e, shortcuts?.toggleFilterPanel ?? DEFAULT_SHORTCUTS.toggleFilterPanel)) {
+        const shortcuts = this.config?.shortcuts ?? DEFAULT_SHORTCUTS;
+        if (matchShortcut(e, shortcuts.toggleFilterPanel ?? DEFAULT_SHORTCUTS.toggleFilterPanel)) {
             e.preventDefault();
             this.toggleFilterPanel();
             return;
         }
-        if (!shortcuts)
-            return;
+        if (e.key === "Escape" && this.isFilterPanelVisible) {
+            if (this.isSaveFilterPresetOpen) {
+                e.preventDefault();
+                this.isSaveFilterPresetOpen = false;
+                this.savePresetError = null;
+                this.renderFilterPanel("hoversource-save-preset-btn");
+                return;
+            }
+            if (!this.isTyping(e)) {
+                e.preventDefault();
+                this.toggleFilterPanel();
+                return;
+            }
+        }
         if (matchShortcut(e, shortcuts.toggleUI ?? DEFAULT_SHORTCUTS.toggleUI)) {
             e.preventDefault();
             this.uiVisible = !this.uiVisible;
@@ -651,34 +870,264 @@ export class OverlayEngine {
             return;
         this.handleModeShortcuts(e, shortcuts);
     };
+    clampPanelCoordinates(x, y) {
+        const viewW = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1024;
+        const viewH = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 768;
+        const panelW = this.filterPanel?.offsetWidth || 280;
+        const maxX = Math.max(8, viewW - panelW - 8);
+        const maxY = Math.max(8, viewH - 64);
+        return {
+            x: Math.max(8, Math.min(x, maxX)),
+            y: Math.max(8, Math.min(y, maxY)),
+        };
+    }
     toggleFilterPanel() {
         if (!this.filterPanel)
             return;
         this.isFilterPanelVisible = !this.isFilterPanelVisible;
         if (this.isFilterPanelVisible) {
             this.filterPanel.style.display = "block";
-            // Restore position if saved
             const savedPos = this.config?.metadataFilter?.panelPosition;
-            if (savedPos) {
-                this.filterPanel.style.left = savedPos.x + "px";
-                this.filterPanel.style.top = savedPos.y + "px";
+            if (savedPos && typeof savedPos.x === "number" && typeof savedPos.y === "number") {
+                const clamped = this.clampPanelCoordinates(savedPos.x, savedPos.y);
+                this.filterPanel.style.left = clamped.x + "px";
+                this.filterPanel.style.top = clamped.y + "px";
                 this.filterPanel.style.right = "auto";
             }
             else {
-                // Default position: top right
                 this.filterPanel.style.top = "100px";
                 this.filterPanel.style.right = "40px";
                 this.filterPanel.style.left = "auto";
             }
             this.renderFilterPanel();
+            void this.refreshFilterPresets();
         }
         else {
+            this.activeDragCleanup?.();
+            this.isSaveFilterPresetOpen = false;
+            this.savePresetError = null;
             this.filterPanel.style.display = "none";
         }
     }
-    renderFilterPanel(restoreFocusId) {
+    isAmbiguousSaveError(err) {
+        if (!(err instanceof Error))
+            return false;
+        return /timed out|timeout|abort/i.test(err.name) || /timed out|timeout|abort/i.test(err.message);
+    }
+    getEffectiveFilterPresets() {
+        if (this.filterPresetsCatalog) {
+            return this.filterPresetsCatalog;
+        }
+        const sources = {};
+        for (const key of Object.keys(BUILTIN_FILTER_PRESETS_FALLBACK)) {
+            sources[key] = "builtin";
+        }
+        return {
+            presets: BUILTIN_FILTER_PRESETS_FALLBACK,
+            sources,
+        };
+    }
+    getCurrentMetadataFiltersSnapshot() {
+        const base = BUILTIN_FILTER_PRESETS_FALLBACK.full;
+        const current = this.config?.metadataFilter?.filters;
+        const out = { component: {}, layer: {}, design: {} };
+        for (const cat of ["component", "layer", "design"]) {
+            for (const field of Object.keys(base[cat])) {
+                const val = current?.[cat]?.[field];
+                out[cat][field] = val !== false;
+            }
+        }
+        return out;
+    }
+    async activateFilterPreset(presetName, target = this.filterSaveTarget) {
+        const seq = ++this.configSaveSeq;
+        this.pendingSaveCount++;
+        this.filterSaveError = null;
+        this.filterSaveWarning = null;
+        this.retryLastFilterSave = null;
+        const { presets } = this.getEffectiveFilterPresets();
+        const chosenFilters = presets[presetName];
+        if (chosenFilters) {
+            this.applyLocalConfigDelta({
+                metadataFilter: {
+                    preset: presetName,
+                    filters: structuredClone(chosenFilters),
+                },
+            });
+        }
+        else {
+            this.applyLocalConfigDelta({ metadataFilter: { preset: presetName } });
+        }
+        this.isSaveFilterPresetOpen = false;
+        this.savePresetError = null;
+        if (this.isFilterPanelVisible) {
+            this.renderFilterPanel("hoversource-preset-select");
+        }
+        const tryUse = async (saveTarget) => {
+            const data = await companionRequestJson("/filter-presets/use", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name: presetName, target: saveTarget }),
+            });
+            if (!data?.success || !data?.config) {
+                throw new Error(data?.error || `Failed to activate filter preset (${saveTarget})`);
+            }
+            if (seq === this.configSaveSeq) {
+                this.config = data.config;
+                if (saveTarget === "global" && data.config?.metadataFilter?.preset !== presetName) {
+                    this.filterSaveWarning = "Saved Global (Repo overrides)";
+                }
+            }
+            if (data.list?.presets) {
+                this.filterPresetsCatalog = {
+                    presets: data.list.presets,
+                    sources: data.list.sources || {},
+                };
+            }
+        };
+        try {
+            await tryUse(target);
+            if (this.isFilterPanelVisible) {
+                this.renderFilterPanel();
+            }
+        }
+        catch (err) {
+            if (target === "local" && !this.isAmbiguousSaveError(err)) {
+                try {
+                    await tryUse("global");
+                    if (this.isFilterPanelVisible) {
+                        this.renderFilterPanel();
+                    }
+                    console.warn("[HoverSource] Local filter preset activation failed; saved to global instead.");
+                    return;
+                }
+                catch (fallbackErr) {
+                    console.error("[HoverSource] Failed to activate filter preset in local and global", fallbackErr);
+                }
+            }
+            else {
+                console.error("[HoverSource] Failed to activate filter preset", err);
+            }
+            if (seq === this.configSaveSeq) {
+                this.filterSaveError = "Changes not saved";
+                this.retryLastFilterSave = () => {
+                    void this.activateFilterPreset(presetName, target);
+                };
+                if (this.isFilterPanelVisible) {
+                    this.renderFilterPanel();
+                }
+            }
+        }
+        finally {
+            this.pendingSaveCount = Math.max(0, this.pendingSaveCount - 1);
+        }
+    }
+    async saveCustomFilterPreset(name, scope) {
+        const trimmed = name.trim();
+        if (!trimmed || trimmed.toLowerCase() === "custom") {
+            this.savePresetError = 'Enter a valid name (not "custom")';
+            this.renderFilterPanel();
+            return false;
+        }
+        const seq = ++this.configSaveSeq;
+        this.pendingSaveCount++;
+        this.filterSaveError = null;
+        this.filterSaveWarning = null;
+        this.retryLastFilterSave = null;
+        const snapshot = this.getCurrentMetadataFiltersSnapshot();
+        const saveAndActivate = async (targetScope) => {
+            const saveRes = await companionRequestJson("/filter-presets", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    name: trimmed,
+                    scope: targetScope,
+                    filters: snapshot,
+                }),
+            });
+            if (!saveRes?.success) {
+                throw new Error(saveRes?.error || `Failed to save filter preset (${targetScope})`);
+            }
+            const useRes = await companionRequestJson("/filter-presets/use", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name: saveRes.name || trimmed, target: targetScope }),
+            });
+            if (!useRes?.success || !useRes?.config) {
+                throw new Error(useRes?.error || `Saved preset, failed to activate (${targetScope})`);
+            }
+            if (seq === this.configSaveSeq) {
+                this.config = useRes.config;
+            }
+            if (useRes.list?.presets) {
+                this.filterPresetsCatalog = {
+                    presets: useRes.list.presets,
+                    sources: useRes.list.sources || {},
+                };
+            }
+        };
+        try {
+            await saveAndActivate(scope);
+        }
+        catch (err) {
+            if (scope === "local" && !this.isAmbiguousSaveError(err)) {
+                try {
+                    await saveAndActivate("global");
+                    console.warn("[HoverSource] Local preset save failed; saved to global config instead.");
+                }
+                catch (fallbackErr) {
+                    this.savePresetError =
+                        fallbackErr instanceof Error ? fallbackErr.message : "Failed to save preset";
+                    this.renderFilterPanel();
+                    return false;
+                }
+            }
+            else {
+                this.savePresetError = err instanceof Error ? err.message : "Failed to save preset";
+                this.renderFilterPanel();
+                return false;
+            }
+        }
+        finally {
+            this.pendingSaveCount = Math.max(0, this.pendingSaveCount - 1);
+        }
+        this.isSaveFilterPresetOpen = false;
+        this.savePresetError = null;
+        if (this.isFilterPanelVisible) {
+            this.renderFilterPanel("hoversource-preset-select");
+        }
+        return true;
+    }
+    getSafeFilterPanelActiveElement() {
+        try {
+            return this.shadowRoot?.activeElement ?? document.activeElement ?? null;
+        }
+        catch {
+            try {
+                return document.activeElement ?? null;
+            }
+            catch {
+                return null;
+            }
+        }
+    }
+    renderFilterPanel(restoreFocusId, restoreFocusSelector) {
         if (!this.filterPanel)
             return;
+        let resolvedFocusSelector = restoreFocusSelector || (restoreFocusId ? `#${restoreFocusId}` : null);
+        if (!resolvedFocusSelector && this.filterPanel.childElementCount > 0) {
+            const activeEl = this.getSafeFilterPanelActiveElement();
+            if (activeEl instanceof HTMLElement && this.filterPanel.contains(activeEl)) {
+                if (activeEl.id) {
+                    resolvedFocusSelector = `#${activeEl.id}`;
+                }
+                else if (activeEl instanceof HTMLInputElement &&
+                    activeEl.dataset.type &&
+                    activeEl.dataset.field) {
+                    resolvedFocusSelector = `input[data-type="${activeEl.dataset.type}"][data-field="${activeEl.dataset.field}"]`;
+                }
+            }
+        }
         const metadataTypes = [
             { id: "component", name: "Component Metadata" },
             { id: "layer", name: "Layer Stack Metadata" },
@@ -768,20 +1217,202 @@ export class OverlayEngine {
                 "aria-label": "Previous metadata category",
             }, ["<"]),
             el("div", { class: "title" }, [activeType.name]),
-            el("button", {
+            el("div", { class: "hs-header-actions" }, [
+                el("button", {
+                    type: "button",
+                    class: "nav-btn",
+                    id: "hoversource-next-btn",
+                    "aria-label": "Next metadata category",
+                }, [">"]),
+                el("button", {
+                    type: "button",
+                    class: "nav-btn",
+                    id: "hoversource-close-filter-btn",
+                    "aria-label": "Close filter panel",
+                    title: "Close (Esc)",
+                }, ["\u00d7"]),
+            ]),
+        ]);
+        const { presets, sources } = this.getEffectiveFilterPresets();
+        const presetNames = Object.keys(presets);
+        const activePresetName = this.config?.metadataFilter?.preset || "source-locate";
+        const isCustomMode = activePresetName === "custom" || !Object.prototype.hasOwnProperty.call(presets, activePresetName);
+        const presetOptions = presetNames.map((name) => {
+            const src = sources[name] || "builtin";
+            const label = src === "builtin" ? name : `${name} (${src})`;
+            const optEl = el("option", { value: name }, [label]);
+            if (optEl && !isCustomMode && activePresetName === name) {
+                optEl.selected = true;
+            }
+            return optEl;
+        }).filter((n) => n !== null);
+        if (isCustomMode) {
+            const customOpt = el("option", { value: "custom" }, ["Custom (Modified)"]);
+            if (customOpt) {
+                customOpt.selected = true;
+                presetOptions.unshift(customOpt);
+            }
+        }
+        const presetSelectEl = el("select", {
+            id: "hoversource-preset-select",
+            class: "hs-preset-select",
+            "aria-label": "Metadata filter preset",
+        }, presetOptions);
+        if (presetSelectEl) {
+            presetSelectEl.value = isCustomMode ? "custom" : activePresetName;
+        }
+        const savePresetBtnEl = isCustomMode
+            ? el("button", {
                 type: "button",
                 class: "nav-btn",
-                id: "hoversource-next-btn",
-                "aria-label": "Next metadata category",
-            }, [">"]),
-        ]);
+                id: "hoversource-save-preset-btn",
+                title: "Save current custom selection as a new or overwritten preset",
+            }, ["Save as Preset"])
+            : null;
+        const presetBarEl = el("div", { class: "hs-preset-bar" }, [presetSelectEl, savePresetBtnEl].filter((n) => n !== null));
+        let savePresetFormEl = null;
+        if (this.isSaveFilterPresetOpen) {
+            const overwriteOptions = [
+                el("option", { value: "__new__" }, ["-- Enter new preset name --"]),
+                ...presetNames.map((name) => {
+                    const src = sources[name] || "builtin";
+                    return el("option", { value: name }, [`Overwrite: ${name} (${src})`]);
+                }),
+            ].filter((n) => n !== null);
+            const overwriteSelectEl = el("select", { id: "hoversource-overwrite-select", class: "hs-preset-select" }, overwriteOptions);
+            const nameInputEl = el("input", {
+                type: "text",
+                id: "hoversource-preset-name-input",
+                class: "hs-preset-input",
+                placeholder: "Preset name (e.g. api-debug)",
+            });
+            const scopeSelectEl = el("select", {
+                id: "hoversource-save-preset-scope",
+                class: "hs-preset-select",
+                style: "flex:0 0 auto;width:82px;",
+            }, [
+                el("option", { value: "local" }, ["Repo"]),
+                el("option", { value: "global" }, ["Global"]),
+            ].filter((n) => n !== null));
+            if (scopeSelectEl) {
+                scopeSelectEl.value = this.filterSaveTarget;
+            }
+            const confirmBtnEl = el("button", { type: "button", class: "nav-btn", id: "hoversource-save-preset-confirm" }, ["Save"]);
+            const cancelBtnEl = el("button", { type: "button", class: "nav-btn", id: "hoversource-save-preset-cancel" }, ["Cancel"]);
+            savePresetFormEl = el("div", { class: "hs-save-preset-form", id: "hoversource-save-preset-form" }, [
+                overwriteSelectEl,
+                el("div", { class: "hs-save-preset-row" }, [nameInputEl, scopeSelectEl].filter((n) => n !== null)),
+                this.savePresetError ? el("div", { class: "hs-save-preset-error" }, [this.savePresetError]) : null,
+                el("div", { class: "hs-save-preset-row", style: "justify-content:flex-end;" }, [cancelBtnEl, confirmBtnEl].filter((n) => n !== null)),
+            ].filter((n) => n !== null));
+        }
         const tableContainerEl = el("div", { class: "table-container" }, [
             el("table", {}, rowNodes),
         ]);
-        this.filterPanel.replaceChildren(...[headerEl, tableContainerEl].filter((n) => n !== null));
+        const scopeBtnEl = el("button", {
+            type: "button",
+            class: "nav-btn",
+            id: "hoversource-scope-btn",
+            title: "Choose whether filter changes persist to local .hoversourcerc or global ~/.hoversourcerc",
+        }, [this.filterSaveTarget === "global" ? "Global" : "Local"]);
+        let saveStatusEl = null;
+        if (this.filterSaveError) {
+            saveStatusEl = el("div", { class: "hs-save-status-row" }, [
+                el("span", { class: "hs-save-preset-error", id: "hoversource-save-error" }, [this.filterSaveError]),
+                this.retryLastFilterSave
+                    ? el("button", {
+                        type: "button",
+                        class: "nav-btn",
+                        id: "hoversource-retry-save-btn",
+                        title: "Retry saving filter changes",
+                    }, ["Retry"])
+                    : null,
+            ].filter((n) => n !== null));
+        }
+        else if (this.filterSaveWarning) {
+            saveStatusEl = el("div", { class: "hs-save-preset-warn", id: "hoversource-save-warning" }, [this.filterSaveWarning]);
+        }
+        const footerEl = el("div", {
+            class: "hoversource-config-footer",
+            style: "display:flex;align-items:center;justify-content:space-between;margin-top:8px;padding-top:6px;border-top:1px solid rgba(128,128,128,0.2);font-size:10px;",
+        }, [
+            el("span", { style: "opacity:0.75;" }, ["Persist Target"]),
+            scopeBtnEl,
+        ]);
+        this.filterPanel.replaceChildren(...[headerEl, presetBarEl, savePresetFormEl, tableContainerEl, saveStatusEl, footerEl].filter((n) => n !== null));
         // Hook events
         const prevBtn = this.filterPanel.querySelector("#hoversource-prev-btn");
         const nextBtn = this.filterPanel.querySelector("#hoversource-next-btn");
+        const closeBtn = this.filterPanel.querySelector("#hoversource-close-filter-btn");
+        const retrySaveBtn = this.filterPanel.querySelector("#hoversource-retry-save-btn");
+        const scopeBtn = this.filterPanel.querySelector("#hoversource-scope-btn");
+        const presetSelect = this.filterPanel.querySelector("#hoversource-preset-select");
+        const savePresetBtn = this.filterPanel.querySelector("#hoversource-save-preset-btn");
+        const overwriteSelect = this.filterPanel.querySelector("#hoversource-overwrite-select");
+        const nameInput = this.filterPanel.querySelector("#hoversource-preset-name-input");
+        const saveScopeSelect = this.filterPanel.querySelector("#hoversource-save-preset-scope");
+        const saveConfirmBtn = this.filterPanel.querySelector("#hoversource-save-preset-confirm");
+        const saveCancelBtn = this.filterPanel.querySelector("#hoversource-save-preset-cancel");
+        if (presetSelect) {
+            presetSelect.addEventListener("change", () => {
+                const chosen = presetSelect.value;
+                if (!chosen || chosen === "custom")
+                    return;
+                void this.activateFilterPreset(chosen);
+            });
+        }
+        if (savePresetBtn) {
+            savePresetBtn.addEventListener("click", () => {
+                this.isSaveFilterPresetOpen = !this.isSaveFilterPresetOpen;
+                this.savePresetError = null;
+                this.renderFilterPanel("hoversource-save-preset-btn");
+                if (this.isSaveFilterPresetOpen) {
+                    this.filterPanel?.querySelector("#hoversource-preset-name-input")?.focus();
+                }
+            });
+        }
+        if (overwriteSelect && nameInput) {
+            overwriteSelect.addEventListener("change", () => {
+                if (overwriteSelect.value === "__new__") {
+                    nameInput.value = "";
+                    nameInput.readOnly = false;
+                    nameInput.focus();
+                }
+                else {
+                    nameInput.value = overwriteSelect.value;
+                    nameInput.readOnly = true;
+                }
+            });
+        }
+        if (saveCancelBtn) {
+            saveCancelBtn.addEventListener("click", () => {
+                this.isSaveFilterPresetOpen = false;
+                this.savePresetError = null;
+                this.renderFilterPanel("hoversource-save-preset-btn");
+            });
+        }
+        if (saveConfirmBtn && nameInput) {
+            const submitPreset = () => {
+                const chosenScope = (saveScopeSelect?.value === "global" ? "global" : "local");
+                const targetName = overwriteSelect && overwriteSelect.value !== "__new__"
+                    ? overwriteSelect.value
+                    : nameInput.value;
+                void this.saveCustomFilterPreset(targetName, chosenScope);
+            };
+            saveConfirmBtn.addEventListener("click", submitPreset);
+            nameInput.addEventListener("keydown", (ev) => {
+                if (ev.key === "Enter") {
+                    ev.preventDefault();
+                    submitPreset();
+                }
+                else if (ev.key === "Escape") {
+                    ev.preventDefault();
+                    this.isSaveFilterPresetOpen = false;
+                    this.savePresetError = null;
+                    this.renderFilterPanel("hoversource-save-preset-btn");
+                }
+            });
+        }
         if (prevBtn) {
             prevBtn.addEventListener("click", () => {
                 const activeEl = this.shadowRoot?.activeElement ?? document.activeElement;
@@ -798,6 +1429,26 @@ export class OverlayEngine {
                 this.renderFilterPanel(shouldRestoreFocus ? "hoversource-next-btn" : undefined);
             });
         }
+        if (closeBtn) {
+            closeBtn.addEventListener("click", () => {
+                if (this.isFilterPanelVisible) {
+                    this.toggleFilterPanel();
+                }
+            });
+        }
+        if (retrySaveBtn) {
+            retrySaveBtn.addEventListener("click", () => {
+                this.retryLastFilterSave?.();
+            });
+        }
+        if (scopeBtn) {
+            scopeBtn.addEventListener("click", () => {
+                const activeEl = this.shadowRoot?.activeElement ?? document.activeElement;
+                const shouldRestoreFocus = activeEl === scopeBtn;
+                this.filterSaveTarget = this.filterSaveTarget === "local" ? "global" : "local";
+                this.renderFilterPanel(shouldRestoreFocus ? "hoversource-scope-btn" : undefined);
+            });
+        }
         const rows = this.filterPanel.querySelectorAll("tr");
         rows.forEach((row) => {
             const cb = row.querySelector("input[type='checkbox']");
@@ -812,7 +1463,7 @@ export class OverlayEngine {
         });
         const checkboxes = this.filterPanel.querySelectorAll("input[type='checkbox']");
         checkboxes.forEach((cb) => {
-            cb.addEventListener("change", (e) => {
+            cb.addEventListener("change", () => {
                 const type = cb.dataset.type;
                 const field = cb.dataset.field;
                 const checked = cb.checked;
@@ -825,21 +1476,26 @@ export class OverlayEngine {
                         row.classList.add("hs-row-disabled");
                     }
                 }
+                const updatedFilters = this.getCurrentMetadataFiltersSnapshot();
+                updatedFilters[type][field] = checked;
                 const delta = {
                     metadataFilter: {
-                        filters: {
-                            [type]: {
-                                [field]: checked
-                            }
-                        }
-                    }
+                        preset: "custom",
+                        filters: updatedFilters,
+                    },
                 };
-                this.saveConfig(delta);
+                const activeEl = this.shadowRoot?.activeElement ?? document.activeElement;
+                const hadCheckboxFocus = activeEl === cb;
+                this.applyLocalConfigDelta(delta);
+                if (this.isFilterPanelVisible) {
+                    this.renderFilterPanel(undefined, hadCheckboxFocus ? `input[data-type="${type}"][data-field="${field}"]` : undefined);
+                }
+                void this.saveConfig(delta);
             });
         });
         this.makePanelDraggable();
-        if (restoreFocusId) {
-            this.filterPanel.querySelector(`#${restoreFocusId}`)?.focus();
+        if (resolvedFocusSelector) {
+            this.filterPanel.querySelector(resolvedFocusSelector)?.focus();
         }
     }
     makePanelDraggable() {
@@ -848,6 +1504,7 @@ export class OverlayEngine {
         const header = this.filterPanel.querySelector("#hoversource-drag-header");
         if (!header)
             return;
+        this.activeDragCleanup?.();
         let pos1 = 0, pos2 = 0, pos3 = 0, pos4 = 0;
         header.onmousedown = (e) => {
             if (e.target && (e.target.tagName.toLowerCase() === 'button' || e.target.closest('button')))
@@ -855,10 +1512,21 @@ export class OverlayEngine {
             e.preventDefault();
             pos3 = e.clientX;
             pos4 = e.clientY;
-            document.onmouseup = () => {
-                document.onmouseup = null;
-                document.onmousemove = null;
-                // Save position on drag end
+            const onMouseMove = (ev) => {
+                ev.preventDefault();
+                pos1 = pos3 - ev.clientX;
+                pos2 = pos4 - ev.clientY;
+                pos3 = ev.clientX;
+                pos4 = ev.clientY;
+                if (this.filterPanel) {
+                    const clamped = this.clampPanelCoordinates(this.filterPanel.offsetLeft - pos1, this.filterPanel.offsetTop - pos2);
+                    this.filterPanel.style.top = clamped.y + "px";
+                    this.filterPanel.style.left = clamped.x + "px";
+                    this.filterPanel.style.right = "auto";
+                }
+            };
+            const onMouseUp = () => {
+                cleanupDragListeners();
                 if (this.filterPanel) {
                     const delta = {
                         metadataFilter: {
@@ -868,21 +1536,20 @@ export class OverlayEngine {
                             }
                         }
                     };
-                    this.saveConfig(delta);
+                    void this.saveConfig(delta, "local", { silentError: true });
                 }
             };
-            document.onmousemove = (ev) => {
-                ev.preventDefault();
-                pos1 = pos3 - ev.clientX;
-                pos2 = pos4 - ev.clientY;
-                pos3 = ev.clientX;
-                pos4 = ev.clientY;
-                if (this.filterPanel) {
-                    this.filterPanel.style.top = (this.filterPanel.offsetTop - pos2) + "px";
-                    this.filterPanel.style.left = (this.filterPanel.offsetLeft - pos1) + "px";
-                    this.filterPanel.style.right = "auto";
+            const cleanupDragListeners = () => {
+                globalThis.removeEventListener("mousemove", onMouseMove);
+                globalThis.removeEventListener("mouseup", onMouseUp);
+                if (this.activeDragCleanup === cleanupDragListeners) {
+                    this.activeDragCleanup = null;
                 }
             };
+            this.activeDragCleanup?.();
+            this.activeDragCleanup = cleanupDragListeners;
+            globalThis.addEventListener("mousemove", onMouseMove);
+            globalThis.addEventListener("mouseup", onMouseUp);
         };
     }
     switchMode() {
@@ -915,19 +1582,23 @@ export class OverlayEngine {
         "file",
         "image",
     ]);
-    isTyping(_e) {
-        const activeEl = this.shadowRoot?.activeElement ?? document.activeElement;
+    isTyping(e) {
+        const activeEl = this.getSafeFilterPanelActiveElement();
         if (!activeEl)
-            return false;
-        if (this.shadowRoot?.contains(activeEl))
             return false;
         const tag = activeEl.tagName.toLowerCase();
         if (tag === "input") {
             const inputType = (activeEl.type || "text").toLowerCase();
             return !OverlayEngine.NON_TEXT_INPUT_TYPES.has(inputType);
         }
-        return (tag === "textarea" ||
-            activeEl.isContentEditable === true ||
+        if (tag === "textarea")
+            return true;
+        if (tag === "select") {
+            return e.key.length === 1 && !e.altKey && !e.ctrlKey && !e.metaKey;
+        }
+        if (this.shadowRoot?.contains(activeEl))
+            return false;
+        return (activeEl.isContentEditable === true ||
             (activeEl.hasAttribute("contenteditable") && activeEl.getAttribute("contenteditable") !== "false"));
     }
     handlePointerOver = (e) => {
@@ -1165,7 +1836,7 @@ export class OverlayEngine {
                     : Array.from(hint.childNodes).map((n) => n.cloneNode(true));
                 this.copyHintTarget = hint;
                 this.copyHintOriginalNodes = originalNodes;
-                const copiedSpan = el("span", { style: "color: #10b981; font-weight: bold;" }, ["Copied successfully for AI!"]);
+                const copiedSpan = el("span", { style: "color: #10b981; font-weight: bold;" }, ["Copied metadata"]);
                 if (copiedSpan) {
                     hint.replaceChildren(copiedSpan);
                 }
@@ -1183,8 +1854,48 @@ export class OverlayEngine {
         }
     }
     getConfig() { return this.config; }
-    async saveConfig(newConfig) {
-        try {
+    getProjectRoot() { return this.currentProject; }
+    applyLocalConfigDelta(newConfig) {
+        if (!this.config || typeof this.config !== "object") {
+            this.config = {};
+        }
+        const mf = newConfig?.metadataFilter;
+        if (!mf || typeof mf !== "object")
+            return;
+        if (!this.config.metadataFilter || typeof this.config.metadataFilter !== "object") {
+            this.config.metadataFilter = {};
+        }
+        if (mf.panelPosition && typeof mf.panelPosition === "object") {
+            this.config.metadataFilter.panelPosition = {
+                ...(this.config.metadataFilter.panelPosition || {}),
+                ...mf.panelPosition,
+            };
+        }
+        if (typeof mf.preset === "string" && mf.preset.trim().length > 0) {
+            this.config.metadataFilter.preset = mf.preset;
+        }
+        if (mf.filters && typeof mf.filters === "object") {
+            if (!this.config.metadataFilter.filters || typeof this.config.metadataFilter.filters !== "object") {
+                this.config.metadataFilter.filters = {};
+            }
+            for (const cat of Object.keys(mf.filters)) {
+                this.config.metadataFilter.filters[cat] = {
+                    ...(this.config.metadataFilter.filters[cat] || {}),
+                    ...(mf.filters[cat] || {}),
+                };
+            }
+        }
+    }
+    async saveConfig(newConfig, target = this.filterSaveTarget, options) {
+        const seq = ++this.configSaveSeq;
+        this.pendingSaveCount++;
+        if (!options?.silentError) {
+            this.filterSaveError = null;
+            this.filterSaveWarning = null;
+            this.retryLastFilterSave = null;
+        }
+        this.applyLocalConfigDelta(newConfig);
+        const trySave = async (saveTarget) => {
             const data = await companionRequestJson("/config", {
                 method: "POST",
                 headers: {
@@ -1192,15 +1903,57 @@ export class OverlayEngine {
                 },
                 body: JSON.stringify({
                     config: newConfig,
-                    target: "local"
+                    target: saveTarget
                 })
             });
-            if (data.success && data.config) {
+            if (!data?.success || !data?.config) {
+                throw new Error(data?.error || `Failed to save ${saveTarget} config`);
+            }
+            if (seq === this.configSaveSeq) {
                 this.config = data.config;
+                if (!options?.silentError &&
+                    saveTarget === "global" &&
+                    newConfig?.metadataFilter?.preset === "custom" &&
+                    data.config?.metadataFilter?.preset !== "custom") {
+                    this.filterSaveWarning = "Saved Global (Repo overrides)";
+                }
+            }
+        };
+        try {
+            await trySave(target);
+            if (!options?.silentError && seq === this.configSaveSeq && this.filterSaveWarning && this.isFilterPanelVisible) {
+                this.renderFilterPanel();
             }
         }
         catch (e) {
-            console.error("[HoverSource] Failed to save config", e);
+            if (target === "local" && newConfig?.metadataFilter && !this.isAmbiguousSaveError(e)) {
+                try {
+                    await trySave("global");
+                    if (!options?.silentError && seq === this.configSaveSeq && this.filterSaveWarning && this.isFilterPanelVisible) {
+                        this.renderFilterPanel();
+                    }
+                    console.warn("[HoverSource] Local config save failed; persisted metadataFilter to global config instead.");
+                    return;
+                }
+                catch (fallbackErr) {
+                    console.error("[HoverSource] Failed to save config to local and global", fallbackErr);
+                }
+            }
+            else {
+                console.error("[HoverSource] Failed to save config", e);
+            }
+            if (!options?.silentError && seq === this.configSaveSeq) {
+                this.filterSaveError = "Changes not saved";
+                this.retryLastFilterSave = () => {
+                    void this.saveConfig(newConfig, target, options);
+                };
+                if (this.isFilterPanelVisible) {
+                    this.renderFilterPanel();
+                }
+            }
+        }
+        finally {
+            this.pendingSaveCount = Math.max(0, this.pendingSaveCount - 1);
         }
     }
     isUIVisible() { return this.uiVisible; }
@@ -1250,6 +2003,7 @@ export class OverlayEngine {
         this.isDestroyed = true;
         this.launchAbortController?.abort();
         this.launchAbortController = null;
+        this.activeDragCleanup?.();
         if (this.configEventSource) {
             try {
                 this.configEventSource.close();

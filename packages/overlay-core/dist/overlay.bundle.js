@@ -1844,6 +1844,202 @@
     return element;
   }
 
+  // src/modes/formatUtils.ts
+  function normalizePathSlashes(rawPath) {
+    return rawPath.replaceAll("\\", "/");
+  }
+  function normalizeRootPrefix(projectRoot) {
+    const normalized = normalizePathSlashes(projectRoot).trim();
+    if (normalized.length <= 1)
+      return normalized;
+    return normalized.replace(/\/+$/, "");
+  }
+  function prependRootHeader(body, projectRoot, anyStripped) {
+    if (!anyStripped || !projectRoot)
+      return body;
+    const root = normalizeRootPrefix(projectRoot);
+    return body ? `Root: ${root}
+${body}` : `Root: ${root}`;
+  }
+  function isUrlLike(value) {
+    return /^[a-z][a-z0-9+.-]*:\/\//i.test(value);
+  }
+  function formatProjectPath(rawPath, projectRoot) {
+    if (!rawPath) {
+      return { path: rawPath, stripped: false };
+    }
+    if (isUrlLike(rawPath) || !projectRoot) {
+      return { path: normalizePathSlashes(rawPath), stripped: false };
+    }
+    const normPath = normalizePathSlashes(rawPath);
+    const normRoot = normalizeRootPrefix(projectRoot);
+    if (!normRoot || normPath.length <= normRoot.length) {
+      return { path: normPath, stripped: false };
+    }
+    const isWindowsDrive = /^[a-z]:/i.test(normRoot);
+    const prefixMatches = isWindowsDrive ? normPath.slice(0, normRoot.length).toLowerCase() === normRoot.toLowerCase() : normPath.startsWith(normRoot);
+    if (!prefixMatches) {
+      return { path: normPath, stripped: false };
+    }
+    if (normRoot === "/") {
+      return { path: normPath.slice(1), stripped: true };
+    }
+    if (normPath[normRoot.length] !== "/") {
+      return { path: normPath, stripped: false };
+    }
+    return {
+      path: normPath.slice(normRoot.length + 1),
+      stripped: true
+    };
+  }
+  function formatSourceLocation(rawPath, line, column, projectRoot) {
+    const { path, stripped } = formatProjectPath(rawPath, projectRoot);
+    if (!line || line <= 0) {
+      return { text: path, stripped };
+    }
+    if (!column || column <= 0) {
+      return { text: `${path}:${line}`, stripped };
+    }
+    return { text: `${path}:${line}:${column}`, stripped };
+  }
+  function collapseOverflowPairs(entries) {
+    let overflowX;
+    let overflowY;
+    for (const [key, val] of entries) {
+      if (key === "overflow-x")
+        overflowX = val;
+      if (key === "overflow-y")
+        overflowY = val;
+    }
+    if (overflowX === void 0 || overflowY === void 0 || overflowX !== overflowY) {
+      return entries;
+    }
+    const out = [];
+    let emittedOverflow = false;
+    for (const [key, val] of entries) {
+      if (key === "overflow-x" || key === "overflow-y") {
+        if (!emittedOverflow) {
+          out.push(["overflow", overflowX]);
+          emittedOverflow = true;
+        }
+        continue;
+      }
+      out.push([key, val]);
+    }
+    return out;
+  }
+
+  // src/modes/layerHitTest.ts
+  var MAX_POINTER_NONE_SCAN_NODES = 64;
+  function isOverlayOrRoot(el2, shadowHost, container) {
+    const doc = typeof document !== "undefined" ? document : null;
+    if (doc && (el2 === doc.documentElement || el2 === doc.body)) {
+      return true;
+    }
+    if (shadowHost && (el2 === shadowHost || shadowHost.contains?.(el2))) {
+      return true;
+    }
+    if (container && (el2 === container || container.contains?.(el2))) {
+      return true;
+    }
+    return false;
+  }
+  function isVisiblePointerEventsNoneHit(el2, clientX, clientY) {
+    if (typeof el2.getBoundingClientRect !== "function") {
+      return false;
+    }
+    const rect = el2.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      return false;
+    }
+    const right = typeof rect.right === "number" ? rect.right : rect.left + rect.width;
+    const bottom = typeof rect.bottom === "number" ? rect.bottom : rect.top + rect.height;
+    if (clientX < rect.left || clientX > right || clientY < rect.top || clientY > bottom) {
+      return false;
+    }
+    const getStyle = globalThis.getComputedStyle;
+    if (typeof getStyle !== "function") {
+      return false;
+    }
+    const style = getStyle(el2);
+    if (!style || style.pointerEvents !== "none") {
+      return false;
+    }
+    if (style.display === "none" || style.visibility === "hidden") {
+      return false;
+    }
+    const opacity = Number.parseFloat(style.opacity || "1");
+    return Number.isFinite(opacity) && opacity > 0;
+  }
+  function filterBaseLayerStack(rawStack, shadowHost, container, maxTraversalDepth) {
+    if (rawStack.length === 0 || maxTraversalDepth <= 0) {
+      return [];
+    }
+    return rawStack.filter((el2) => !isOverlayOrRoot(el2, shadowHost, container)).slice(0, maxTraversalDepth);
+  }
+  function collectPointerEventsNoneHits(topHit, clientX, clientY, excludedSet, shadowHost, container, maxNodes = MAX_POINTER_NONE_SCAN_NODES) {
+    if (!topHit || maxNodes <= 0 || !Number.isFinite(clientX) || !Number.isFinite(clientY)) {
+      return [];
+    }
+    const hits = [];
+    let visited = 0;
+    const queue = topHit.children ? Array.from(topHit.children) : [];
+    let head = 0;
+    while (head < queue.length && visited < maxNodes) {
+      const el2 = queue[head++];
+      if (!el2 || isOverlayOrRoot(el2, shadowHost, container)) {
+        continue;
+      }
+      if (el2.children && el2.children.length > 0) {
+        for (let i = 0; i < el2.children.length; i++) {
+          queue.push(el2.children[i]);
+        }
+      }
+      visited++;
+      if (excludedSet.has(el2)) {
+        continue;
+      }
+      if (isVisiblePointerEventsNoneHit(el2, clientX, clientY)) {
+        hits.push(el2);
+      }
+    }
+    const siblings = topHit.parentElement?.children;
+    if (visited < maxNodes && siblings && siblings.length > 0) {
+      for (let i = 0; i < siblings.length; i++) {
+        if (visited >= maxNodes) {
+          break;
+        }
+        const el2 = siblings[i];
+        if (!el2 || el2 === topHit || excludedSet.has(el2) || isOverlayOrRoot(el2, shadowHost, container)) {
+          continue;
+        }
+        visited++;
+        if (isVisiblePointerEventsNoneHit(el2, clientX, clientY)) {
+          hits.push(el2);
+        }
+      }
+    }
+    return hits;
+  }
+  function buildLayerStack(baseStack, clientX, clientY, excludedSet, shadowHost, container, maxTraversalDepth, maxNodes = MAX_POINTER_NONE_SCAN_NODES) {
+    if (baseStack.length === 0 || maxTraversalDepth <= 0) {
+      return [];
+    }
+    const pointerNoneHits = collectPointerEventsNoneHits(
+      baseStack[0],
+      clientX,
+      clientY,
+      excludedSet,
+      shadowHost,
+      container,
+      maxNodes
+    );
+    if (pointerNoneHits.length === 0) {
+      return baseStack.slice(0, maxTraversalDepth);
+    }
+    return [baseStack[0], ...pointerNoneHits, ...baseStack.slice(1)].slice(0, maxTraversalDepth);
+  }
+
   // src/shortcuts.ts
   var DEFAULT_SHORTCUTS = {
     toggleUI: { key: "h", altKey: true, ctrlKey: false, shiftKey: false, metaKey: false },
@@ -1933,10 +2129,14 @@
     maxTraversalDepth = 32;
     lastPointerEvent = null;
     // --- Layer Picker state ---
+    baseLayerStack = [];
+    baseExcludedSet = /* @__PURE__ */ new Set();
     layerStack = [];
     activeLayerIndex = 0;
     layerPickerEnabled = true;
     layerScrollModifiers = { ...DEFAULT_LAYER_SCROLL_MODIFIERS };
+    layerRefreshRafId = null;
+    pendingLayerRefreshEvent = null;
     activate(controller) {
       this.controller = controller;
       const config = this.controller.getConfig();
@@ -1954,9 +2154,12 @@
         clearTimeout(this.debounceTimer);
         this.debounceTimer = null;
       }
+      this.cancelPendingLayerRefresh();
       this.controller.clear();
       this.currentElement = null;
       this.currentSourceInfo = null;
+      this.baseLayerStack = [];
+      this.baseExcludedSet = /* @__PURE__ */ new Set();
       this.layerStack = [];
       this.activeLayerIndex = 0;
       window.removeEventListener("wheel", this.handleAltScroll, { capture: true });
@@ -1975,18 +2178,26 @@
     }
     onPointerOver(event, target) {
       this.lastPointerEvent = event;
+      this.cancelPendingLayerRefresh();
       const rawStack = document.elementsFromPoint(event.clientX, event.clientY);
-      const container = this.controller.container;
-      const shadowHost = this.controller.shadowHost;
-      this.layerStack = rawStack.filter((el2) => {
-        if (el2 === document.documentElement || el2 === document.body)
-          return false;
-        if (shadowHost && (el2 === shadowHost || shadowHost.contains(el2)))
-          return false;
-        if (container && (el2 === container || container.contains(el2)))
-          return false;
-        return true;
-      }).slice(0, this.maxTraversalDepth);
+      const container = this.controller.container ?? null;
+      const shadowHost = this.controller.shadowHost ?? null;
+      this.baseLayerStack = filterBaseLayerStack(
+        rawStack,
+        shadowHost,
+        container,
+        this.maxTraversalDepth
+      );
+      this.baseExcludedSet = new Set(rawStack);
+      this.layerStack = buildLayerStack(
+        this.baseLayerStack,
+        event.clientX,
+        event.clientY,
+        this.baseExcludedSet,
+        shadowHost,
+        container,
+        this.maxTraversalDepth
+      );
       this.activeLayerIndex = 0;
       this.resolveAndShowLayer(this.activeLayerIndex, event);
     }
@@ -1999,13 +2210,38 @@
         const rect = activeEl.getBoundingClientRect();
         const outside = event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
         if (outside) {
+          this.cancelPendingLayerRefresh();
+          this.refreshLayerStack(event.clientX, event.clientY);
           this.activeLayerIndex = 0;
           this.resolveAndShowLayer(0, event);
           return;
         }
       }
+      let tooltipRenderedInTick = false;
+      if (this.activeLayerIndex === 0) {
+        if (typeof globalThis.requestAnimationFrame === "function") {
+          this.pendingLayerRefreshEvent = event;
+          if (this.layerRefreshRafId === null) {
+            this.layerRefreshRafId = globalThis.requestAnimationFrame(() => {
+              this.layerRefreshRafId = null;
+              const pendingEvent = this.pendingLayerRefreshEvent;
+              this.pendingLayerRefreshEvent = null;
+              if (!pendingEvent || this.activeLayerIndex !== 0)
+                return;
+              if (this.refreshLayerStack(pendingEvent.clientX, pendingEvent.clientY) && this.currentSourceInfo && this.controller.isUIVisible()) {
+                this.renderTooltip(pendingEvent);
+              }
+            });
+          }
+        } else if (this.refreshLayerStack(event.clientX, event.clientY) && this.currentSourceInfo && this.controller.isUIVisible()) {
+          this.renderTooltip(event);
+          tooltipRenderedInTick = true;
+        }
+      }
       if (this.currentSourceInfo && this.controller.isUIVisible()) {
-        this.controller.drawTooltip("", event);
+        if (!tooltipRenderedInTick) {
+          this.controller.drawTooltip("", event);
+        }
         const tooltipBox = this.controller.tooltipBox;
         if (tooltipBox && this.currentSourceInfo.visualContext) {
           const parentItems = tooltipBox.querySelectorAll(".hoversource-parent-item");
@@ -2073,9 +2309,41 @@
     }
     onUIVisibilityChanged(visible) {
     }
+    cancelPendingLayerRefresh() {
+      if (this.layerRefreshRafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
+        globalThis.cancelAnimationFrame(this.layerRefreshRafId);
+      }
+      this.layerRefreshRafId = null;
+      this.pendingLayerRefreshEvent = null;
+    }
+    refreshLayerStack(x, y) {
+      if (!this.layerPickerEnabled || this.isFrozen || this.baseLayerStack.length === 0 || !Number.isFinite(x) || !Number.isFinite(y)) {
+        return false;
+      }
+      const container = this.controller.container ?? null;
+      const shadowHost = this.controller.shadowHost ?? null;
+      const nextStack = buildLayerStack(
+        this.baseLayerStack,
+        x,
+        y,
+        this.baseExcludedSet,
+        shadowHost,
+        container,
+        this.maxTraversalDepth
+      );
+      if (nextStack.length === this.layerStack.length && nextStack.every((el2, idx) => el2 === this.layerStack[idx])) {
+        return false;
+      }
+      this.layerStack = nextStack;
+      return true;
+    }
     handleAltScroll = (e) => {
       if (!matchScrollModifiers(e, this.layerScrollModifiers))
         return;
+      if (this.activeLayerIndex === 0) {
+        this.cancelPendingLayerRefresh();
+        this.refreshLayerStack(e.clientX, e.clientY);
+      }
       if (this.layerStack.length === 0)
         return;
       e.preventDefault();
@@ -2522,51 +2790,90 @@
         });
       }
     }
-    formatSelectorLabel(tagName, classList, classOrigins) {
-      const classStr = classList.length > 0 ? `.${classList.join(".")}` : "";
-      const elementSelector = `${tagName}${classStr}`;
-      let label = `\`${elementSelector}\``;
-      if (classOrigins) {
-        const originList = [];
-        for (const cls of classList) {
-          const origin = classOrigins[cls];
-          if (origin) {
-            originList.push(`[Source: \`${origin.file}\` (Line: \`${origin.line}\`, Column: \`${origin.column}\`)]`);
-          }
-        }
-        if (originList.length > 0) {
-          label += ` \u2794 ${originList.join(" ")}`;
+    formatCoord(rawPath, line, column, projectRoot, onStripped) {
+      const res = formatSourceLocation(rawPath, line, column, projectRoot);
+      if (res.stripped)
+        onStripped();
+      return res.text;
+    }
+    collectUniqueOriginLabels(classList, classOrigins, projectRoot, onStripped) {
+      if (!classOrigins)
+        return [];
+      const seen = /* @__PURE__ */ new Set();
+      const origins = [];
+      for (const cls of classList) {
+        const origin = classOrigins[cls];
+        if (!origin?.file)
+          continue;
+        const coord = this.formatCoord(origin.file, origin.line, origin.column, projectRoot, onStripped);
+        if (!seen.has(coord)) {
+          seen.add(coord);
+          origins.push(coord);
         }
       }
-      return label;
+      return origins;
     }
-    formatParentStyles(parentEffects, classOrigins) {
-      return parentEffects.map((fx) => {
+    formatSelectorLabel(tagName, classList, classOrigins, projectRoot, onStripped) {
+      const classStr = classList.length > 0 ? `.${classList.join(".")}` : "";
+      const selector = `${tagName}${classStr}`;
+      const origins = this.collectUniqueOriginLabels(classList, classOrigins, projectRoot, onStripped);
+      return origins.length > 0 ? `${selector} [${origins.join(", ")}]` : selector;
+    }
+    formatParentStyles(parentEffects, classOrigins, projectRoot, onStripped, seenParentKeys) {
+      const grouped = /* @__PURE__ */ new Map();
+      for (const fx of parentEffects) {
         const classStr = fx.classList.length > 0 ? `.${fx.classList.join(".")}` : "";
-        let originLabel = "";
-        if (classOrigins) {
-          for (const cls of fx.classList) {
-            const origin = classOrigins[cls];
-            if (origin) {
-              originLabel = ` \u2794 [Source: \`${origin.file}\` (Line: ${origin.line}, Column: ${origin.column})]`;
-              break;
-            }
-          }
+        const selector = `${fx.tagName}${classStr}`;
+        let group = grouped.get(selector);
+        if (!group) {
+          group = { selector, classList: fx.classList, props: [] };
+          grouped.set(selector, group);
         }
-        return `  - \`${fx.tagName}${classStr}\` \u2794 \`${fx.property}: ${fx.value}\`${originLabel}`;
-      }).join("\n");
+        group.props.push([fx.property, fx.value]);
+      }
+      const lines = [];
+      for (const group of grouped.values()) {
+        const collapsed = collapseOverflowPairs(group.props);
+        const propText = collapsed.map(([k, v]) => `${k}: ${v}`).join("; ");
+        const origins = this.collectUniqueOriginLabels(group.classList, classOrigins, projectRoot, onStripped);
+        const originBracket = origins.length > 0 ? ` [${origins[0]}]` : "";
+        const dedupeKey = `${group.selector}${originBracket}:${propText}`;
+        if (seenParentKeys) {
+          if (seenParentKeys.has(dedupeKey))
+            continue;
+          seenParentKeys.add(dedupeKey);
+        }
+        lines.push(`- ${group.selector}${originBracket}: ${propText}`);
+      }
+      return lines.join("\n");
     }
-    formatLayoutConstraints(layoutConstraints) {
-      return Object.entries(layoutConstraints).map(([k, v]) => `  - \`${k}: ${v}\``).join("\n");
+    formatLayoutConstraints(entries) {
+      const collapsed = collapseOverflowPairs(entries);
+      if (collapsed.length === 0)
+        return "";
+      const pairsText = collapsed.map(([k, v]) => `${k}: ${v}`).join("; ");
+      return `Layout: ${pairsText}`;
     }
     formatSourceComments(comments) {
-      return comments.map((c) => `  - \`${c}\``).join("\n");
+      if (comments.length === 1 && !comments[0].includes("\n")) {
+        return `Comments: ${comments[0]}`;
+      }
+      const bulletLines = comments.map((c) => `- ${c}`).join("\n");
+      return `Comments:
+${bulletLines}`;
     }
     formatSourceAttributes(rawAttributes) {
-      return Object.entries(rawAttributes).map(([k, v]) => `  - \`${k}="${v}"\``).join("\n");
+      const pairs = Object.entries(rawAttributes).map(([k, v]) => `${k}="${v}"`);
+      return `Attrs: ${pairs.join(" ")}`;
     }
-    formatElementMetadata(element, info) {
+    formatElementMetadata(element, info, options) {
       const computed = globalThis.getComputedStyle(element);
+      const projectRoot = this.controller.getProjectRoot?.() ?? null;
+      let anyStripped = false;
+      const markStripped = () => {
+        anyStripped = true;
+        options?.onPathStripped?.();
+      };
       const data = {
         framework: info.framework,
         component: info.componentName || element.tagName.toLowerCase(),
@@ -2586,71 +2893,101 @@
       };
       const tagName = element.tagName.toLowerCase();
       const classList = Array.from(element.classList).filter((c) => !c.startsWith("hoversource") && !c.startsWith("hs-"));
-      const selectorLabel = this.formatSelectorLabel(tagName, classList, info.staticMetadata?.classOrigins);
-      const directionStr = data.styles.display === "flex" ? `(direction: ${data.styles.flexDirection})` : "";
+      const selectorLabel = this.formatSelectorLabel(
+        tagName,
+        classList,
+        info.staticMetadata?.classOrigins,
+        projectRoot,
+        markStripped
+      );
+      const directionStr = data.styles.display === "flex" ? ` (direction: ${data.styles.flexDirection})` : "";
       const config = this.controller.getConfig();
       const filters = config?.metadataFilter?.filters?.component;
       const isChecked = (key) => filters ? filters[key] !== false : true;
       const lines = [];
-      const addLine = (key, content) => {
-        if (isChecked(key)) {
-          lines.push(typeof content === "function" ? content() : content);
+      const showComp = isChecked("componentName");
+      const showFw = isChecked("framework");
+      const showDims = isChecked("dimensions");
+      const showLayout = isChecked("layoutConstraints");
+      if (showComp && showFw && data.framework) {
+        lines.push(`Component: ${data.component} (${data.framework})`);
+      } else if (showComp) {
+        lines.push(`Component: ${data.component}`);
+      } else if (showFw) {
+        lines.push(`Framework: ${data.framework}`);
+      }
+      if (isChecked("filePath")) {
+        const fileText = data.file ? this.formatCoord(data.file, data.line, data.column, projectRoot, markStripped) : "Unknown";
+        lines.push(`File: ${fileText}`);
+      }
+      if (isChecked("elementSelector")) {
+        lines.push(`Element: ${selectorLabel}`);
+      }
+      const rawLayoutEntries = Object.entries(info.visualContext?.layoutConstraints ?? {});
+      const remainingLayoutEntries = [];
+      let clientSize;
+      let scrollSize;
+      for (const [k, v] of rawLayoutEntries) {
+        if (showDims && showLayout && k === "client-size") {
+          clientSize = String(v);
+        } else if (showDims && showLayout && k === "scroll-size") {
+          scrollSize = String(v);
+        } else {
+          remainingLayoutEntries.push([k, String(v)]);
         }
-      };
-      addLine("componentName", `* **Component**: \`${data.component}\``);
-      addLine("elementSelector", `* **Element**: ${selectorLabel}`);
-      addLine("filePath", () => {
-        const lineColStr = data.line ? ` (Line: ${data.line}, Column: ${data.column})` : "";
-        return `* **File Path**: \`${data.file || "Unknown"}\`${lineColStr}`;
-      });
-      addLine("framework", `* **Framework**: ${data.framework}`);
-      addLine("dimensions", `* **Dimensions**: ${data.dimensions}`);
-      addLine("keyStyles", `* **Key Styles**:
-  - Color: \`${data.styles.color}\`
-  - Background: \`${data.styles.backgroundColor}\`
-  - Box Shadow: \`${data.styles.boxShadow}\`
-  - Margin: \`${data.styles.margin}\` | Padding: \`${data.styles.padding}\`
-  - Display: \`${data.styles.display}\` ${directionStr}`);
-      if (info.visualContext) {
-        addLine("parentStyles", () => {
-          if (info.visualContext.parentEffects.length === 0)
-            return "";
-          const parentList = this.formatParentStyles(info.visualContext.parentEffects, info.staticMetadata?.classOrigins);
-          return `* **Parent Styles**:
-${parentList}`;
-        });
-        addLine("layoutConstraints", () => {
-          if (Object.keys(info.visualContext.layoutConstraints).length === 0)
-            return "";
-          const layoutList = this.formatLayoutConstraints(info.visualContext.layoutConstraints);
-          return `* **Layout Constraints**:
-${layoutList}`;
-        });
+      }
+      if (showDims) {
+        const sizeParts = [];
+        if (clientSize && clientSize !== data.dimensions) {
+          sizeParts.push(`client: ${clientSize}`);
+        }
+        if (scrollSize) {
+          sizeParts.push(`scroll: ${scrollSize}`);
+        }
+        const sizeSuffix = sizeParts.length > 0 ? ` (${sizeParts.join(", ")})` : "";
+        lines.push(`Size: ${data.dimensions}${sizeSuffix}`);
+      }
+      if (isChecked("keyStyles")) {
+        lines.push(
+          `Styles: display: ${data.styles.display}${directionStr}; color: ${data.styles.color}; bg: ${data.styles.backgroundColor}; shadow: ${data.styles.boxShadow}; margin: ${data.styles.margin}; padding: ${data.styles.padding}`
+        );
+      }
+      if (showLayout && remainingLayoutEntries.length > 0) {
+        const layoutLine = this.formatLayoutConstraints(remainingLayoutEntries);
+        if (layoutLine)
+          lines.push(layoutLine);
+      }
+      if (info.visualContext && isChecked("parentStyles") && info.visualContext.parentEffects.length > 0) {
+        const parentList = this.formatParentStyles(
+          info.visualContext.parentEffects,
+          info.staticMetadata?.classOrigins,
+          projectRoot,
+          markStripped,
+          options?.seenParentKeys
+        );
+        if (parentList) {
+          lines.push(`Parents:
+${parentList}`);
+        }
       }
       if (info.staticMetadata) {
-        addLine("sourceComments", () => {
-          if (!info.staticMetadata.comments || info.staticMetadata.comments.length === 0)
-            return "";
-          const commentList = this.formatSourceComments(info.staticMetadata.comments);
-          return `* **Source Comments**:
-${commentList}`;
-        });
-        addLine("sourceAttributes", () => {
-          if (!info.staticMetadata.rawAttributes || Object.keys(info.staticMetadata.rawAttributes).length === 0)
-            return "";
-          const attrList = this.formatSourceAttributes(info.staticMetadata.rawAttributes);
-          return `* **Source Attributes**:
-${attrList}`;
-        });
+        if (isChecked("sourceComments") && info.staticMetadata.comments?.length > 0) {
+          lines.push(this.formatSourceComments(info.staticMetadata.comments));
+        }
+        if (isChecked("sourceAttributes") && info.staticMetadata.rawAttributes && Object.keys(info.staticMetadata.rawAttributes).length > 0) {
+          lines.push(this.formatSourceAttributes(info.staticMetadata.rawAttributes));
+        }
       }
-      const filteredLines = lines.filter(Boolean);
-      return filteredLines.join("\n");
+      const body = lines.filter(Boolean).join("\n");
+      return options?.omitRootHeader ? body : prependRootHeader(body, projectRoot, anyStripped);
     }
     copyMetadata() {
       if (!this.currentSourceInfo || !this.currentElement)
         return;
       const text = this.formatElementMetadata(this.currentElement, this.currentSourceInfo);
-      this.controller.copyToClipboard(text);
+      this.controller.copyToClipboard(text)?.catch((err) => {
+        console.warn("[HoverSource] Clipboard copy failed:", err);
+      });
     }
     getElementAttributes(elNode) {
       const attrs = [];
@@ -2717,13 +3054,14 @@ ${indent}</${tagName}>`;
       if (this.layerStack.length === 0)
         return;
       const config = this.controller.getConfig();
+      const projectRoot = this.controller.getProjectRoot?.() ?? null;
       const filters = config?.metadataFilter?.filters?.layer;
       const isChecked = (key) => filters ? filters[key] !== false : true;
-      let text = "";
+      const seenParentKeys = /* @__PURE__ */ new Set();
+      let anyStripped = false;
+      const sections = [];
       if (isChecked("layerSummary")) {
-        text += `Found ${this.layerStack.length} layer(s), ordered from leaf (Layer 1) to root:
-
-`;
+        sections.push(`Layers (${this.layerStack.length}, leaf->root):`);
       }
       this.layerStack.forEach((el2, index) => {
         const isLeaf = index === 0;
@@ -2750,24 +3088,32 @@ ${indent}</${tagName}>`;
         }
         const layerNum = index + 1;
         const totalLayers = this.layerStack.length;
-        text += `#### Layer ${layerNum}/${totalLayers}: \`${info.componentName || el2.tagName.toLowerCase()}\` (${el2.tagName.toLowerCase()})
-`;
-        text += this.formatElementMetadata(el2, info) + "\n\n";
+        const heading = `## Layer ${layerNum}/${totalLayers}: ${info.componentName || el2.tagName.toLowerCase()} (${el2.tagName.toLowerCase()})`;
+        const layerBody = this.formatElementMetadata(el2, info, {
+          seenParentKeys,
+          omitRootHeader: true,
+          onPathStripped: () => {
+            anyStripped = true;
+          }
+        });
+        sections.push(layerBody ? `${heading}
+${layerBody}` : heading);
       });
       if (isChecked("htmlStructure")) {
         const activeEl = this.layerStack[this.activeLayerIndex] || this.layerStack[0];
         if (activeEl) {
           const targetElToCopy = this.getTargetHTMLToCopy(activeEl);
           const label = targetElToCopy === activeEl ? `Layer ${this.activeLayerIndex + 1}` : `Layer ${this.activeLayerIndex + 1} with siblings`;
-          text += `### Target Element HTML Structure (${label})
-`;
-          text += `\`\`\`html
+          sections.push(`HTML (${label}):
+\`\`\`html
 ${this.getMinifiedHTML(targetElToCopy)}
-\`\`\`
-`;
+\`\`\``);
         }
       }
-      this.controller.copyToClipboard(text.trim());
+      const fullText = prependRootHeader(sections.join("\n\n"), projectRoot, anyStripped);
+      this.controller.copyToClipboard(fullText.trim())?.catch((err) => {
+        console.warn("[HoverSource] Clipboard copy failed:", err);
+      });
     }
   };
 
@@ -3428,14 +3774,23 @@ ${this.getMinifiedHTML(targetElToCopy)}
         return { display: "", note: null };
       }
     }
-    getRelatedFilesList(anchorFile, anchorLine, ancestors) {
+    getRelatedFilesList(anchorFile, anchorLine, ancestors, projectRoot, onStripped) {
       const seenFiles = /* @__PURE__ */ new Set([anchorFile]);
-      const relatedFiles = anchorFile ? [`\`${anchorFile}\` (Line: ${anchorLine}) \u2014 anchor component`] : [];
+      const relatedFiles = [];
+      if (anchorFile) {
+        const coord = formatSourceLocation(anchorFile, anchorLine, void 0, projectRoot);
+        if (coord.stripped)
+          onStripped();
+        relatedFiles.push(`${coord.text} (anchor component)`);
+      }
       for (const anc of ancestors) {
         if (anc.fileName && !seenFiles.has(anc.fileName)) {
           seenFiles.add(anc.fileName);
-          const label = anc.componentName ? ` \u2014 \`${anc.componentName}\`` : "";
-          relatedFiles.push(`\`${anc.fileName}\` (Line: ${anc.lineNumber || 1})${label}`);
+          const coord = formatSourceLocation(anc.fileName, anc.lineNumber || 1, void 0, projectRoot);
+          if (coord.stripped)
+            onStripped();
+          const label = anc.componentName ? ` (${anc.componentName})` : "";
+          relatedFiles.push(`${coord.text}${label}`);
         }
       }
       return relatedFiles;
@@ -3471,83 +3826,95 @@ ${this.getMinifiedHTML(targetElToCopy)}
       const config = this.controller.getConfig();
       const filters = config?.metadataFilter?.filters?.design;
       const isChecked = (key) => filters ? filters[key] !== false : true;
-      let lines = [];
+      const projectRoot = p.projectRoot !== void 0 ? p.projectRoot : this.controller.getProjectRoot?.() ?? null;
+      let anyStripped = Boolean(p.anyStripped);
+      const lines = [];
       if (isChecked("compInfo")) {
-        const lineColStr = p.line ? ` (Line: ${p.line}, Column: ${p.column})` : "";
+        const coord = formatSourceLocation(p.filePath, p.line, p.column, projectRoot);
+        if (coord.stripped)
+          anyStripped = true;
+        const fwSuffix = p.framework ? ` (${p.framework})` : "";
         lines.push(
-          `* **Component**: \`${p.component}\``,
-          `* **Element**: \`${p.selector}\``,
-          `* **File Path**: \`${p.filePath}\`${lineColStr}`,
-          `* **Framework**: ${p.framework}`
+          `Component: ${p.component}${fwSuffix}`,
+          `Element: ${p.selector} | File: ${coord.text}`
         );
       }
       if (isChecked("horizontalAnchor")) {
-        lines.push(`* **Horizontal Anchor**:
-  - Selector: \`${p.selectorH}\`
-  - Boundary: \`${p.boundaryH}\`
-  - Crosshair distance from boundary (NOT a CSS value): \`${p.signH}${p.offsetH}px\` (${p.isSnappedHText})`);
+        lines.push(
+          `Anchor H (not CSS): ${p.selectorH} @ ${p.boundaryH} (${p.signH}${p.offsetH}px, ${p.isSnappedHText})`
+        );
       }
       if (isChecked("verticalAnchor")) {
-        lines.push(`* **Vertical Anchor**:
-  - Selector: \`${p.selectorV}\`
-  - Boundary: \`${p.boundaryV}\`
-  - Crosshair distance from boundary (NOT a CSS value): \`${p.signV}${p.offsetV}px\` (${p.isSnappedVText})`);
+        lines.push(
+          `Anchor V (not CSS): ${p.selectorV} @ ${p.boundaryV} (${p.signV}${p.offsetV}px, ${p.isSnappedVText})`
+        );
       }
       if (isChecked("layoutContext")) {
-        lines.push(`#### Layout Context (auto-resolved at runtime)
-* **Positioned Ancestor**: ${p.posAncLine}
-* **Anchor Element**: \`${p.anchorForContextSelector}\` (display: ${p.anchorElementDisplay})
-${p.anchorNoteStr}\\
-* **Direct Parent of Anchor**: ${p.directParentLine}
-${p.warningStr}\\`);
+        const anchorLine = p.anchorNote ? `- Anchor: ${p.anchorForContextSelector} (display: ${p.anchorElementDisplay}; ${p.anchorNote})` : `- Anchor: ${p.anchorForContextSelector} (display: ${p.anchorElementDisplay})`;
+        const contextLines = [
+          "Layout Context:",
+          `- Positioned Ancestor: ${p.posAncLine}`,
+          anchorLine,
+          `- Direct Parent: ${p.directParentLine}`
+        ];
+        if (p.layoutWarning) {
+          contextLines.push(`- Note: ${p.layoutWarning}`);
+        }
+        lines.push(contextLines.join("\n"));
       }
       if (isChecked("suggestedCss")) {
-        lines.push(`* **USE THIS CSS** (do not use the distance values above as CSS \u2014 use this block):
+        lines.push(`CSS (use instead of anchor distances):
 \`\`\`css
 ${p.cssRules}
 \`\`\``);
       }
       if (isChecked("sourceFiles")) {
-        lines.push(`* **Source Files to Examine**:
-${p.filesSection}`);
+        lines.push(`Source Files: ${p.filesSection}`);
       }
       if (isChecked("aiInstructions")) {
-        lines.push(`#### For the AI Agent
-The CSS above assumes the new element will be a direct child of the Positioned Ancestor.
-You must determine the actual DOM insertion point by examining the source files above.
-The following is NOT resolved automatically and requires your judgment:
-- **DOM insertion point**: where in the JSX/template tree the new element belongs
-  (sibling of anchor, child of a wrapper, inside a portal, etc.)
-- **Whether \`position: absolute\` is appropriate**: if the anchor or its parent is a flex/grid`);
+        lines.push(
+          "AI Note: CSS assumes direct child of Positioned Ancestor; verify DOM insertion point in source files above and whether position: absolute fits anchor/parent flex or grid layout."
+        );
       }
-      return lines.join("\n");
+      return prependRootHeader(lines.join("\n"), projectRoot, anyStripped);
     }
-    getLayoutContextInfo(info, anchorForContext, ancestors) {
+    getLayoutContextInfo(info, _anchorForContext, ancestors, projectRoot, onStripped) {
       const positionedAncestor = ancestors.find((a) => a.position !== "static") ?? null;
       const directParent = ancestors[0] ?? null;
       const anchorFile = info.fileName || "";
-      const relatedFiles = this.getRelatedFilesList(anchorFile, info.lineNumber || 1, ancestors);
-      let posAncLine = "none found within 8 levels \u2014 CSS rules may need `position: relative` added to a parent";
+      const relatedFiles = this.getRelatedFilesList(anchorFile, info.lineNumber || 1, ancestors, projectRoot, onStripped);
+      let posAncLine = "none found within 8 levels (may need position: relative on a parent)";
       if (positionedAncestor) {
-        const sourceInfo = positionedAncestor.fileName ? `, source: \`${positionedAncestor.fileName}\`:${positionedAncestor.lineNumber || 1}` : ", source unresolved (no fiber)";
-        posAncLine = `\`${positionedAncestor.selector}\` (position: ${positionedAncestor.position})${sourceInfo}`;
+        if (positionedAncestor.fileName) {
+          const ancCoord = formatSourceLocation(
+            positionedAncestor.fileName,
+            positionedAncestor.lineNumber || 1,
+            void 0,
+            projectRoot
+          );
+          if (ancCoord.stripped)
+            onStripped();
+          posAncLine = `${positionedAncestor.selector} (position: ${positionedAncestor.position}) [${ancCoord.text}]`;
+        } else {
+          posAncLine = `${positionedAncestor.selector} (position: ${positionedAncestor.position}, source unresolved)`;
+        }
       }
       let directParentLine = "unresolved";
       if (directParent) {
         let layoutPropsStr = "";
         if (directParent.layoutProps) {
-          layoutPropsStr = "\n  - " + Object.entries(directParent.layoutProps).filter(([, v]) => v && v !== "normal" && v !== "0px").map(([k, v]) => `${k}: ${v}`).join(" | ");
+          layoutPropsStr = Object.entries(directParent.layoutProps).filter(([, v]) => v && v !== "normal" && v !== "0px").map(([k, v]) => `${k}: ${v}`).join("; ");
         }
-        directParentLine = `\`${directParent.selector}\` (display: ${directParent.display})${layoutPropsStr}`;
+        directParentLine = layoutPropsStr ? `${directParent.selector} (display: ${directParent.display}; ${layoutPropsStr})` : `${directParent.selector} (display: ${directParent.display})`;
       }
       const parentDisplay = directParent?.display ?? "";
       let layoutWarning = null;
       const isParentFlexOrGrid = parentDisplay === "flex" || parentDisplay === "inline-flex" || parentDisplay === "grid" || parentDisplay === "inline-grid";
       if (isParentFlexOrGrid) {
         const childType = parentDisplay.startsWith("grid") ? "grid" : "flex";
-        layoutWarning = `Direct parent is a ${parentDisplay} container. Inserting as a ${childType} child or with position: absolute are both options \u2014 verify which fits the component layout.`;
+        layoutWarning = `Direct parent is a ${parentDisplay} container. Inserting as a ${childType} child or with position: absolute are both options; verify which fits the component layout.`;
       }
-      const filesSection = relatedFiles.length > 0 ? relatedFiles.map((f) => `  - ${f}`).join("\n") : "  - No source files resolved (fiber not available \u2014 non-React or production build)";
+      const filesSection = relatedFiles.length > 0 ? relatedFiles.join(", ") : "none resolved (fiber unavailable in non-React or production build)";
       return { posAncLine, directParentLine, layoutWarning, filesSection };
     }
     copyMetadata() {
@@ -3565,26 +3932,28 @@ The following is NOT resolved automatically and requires your judgment:
       const selectorH = this.anchorHElement ? getSelector(this.anchorHElement) : "None";
       const selectorV = this.anchorVElement ? getSelector(this.anchorVElement) : "None";
       const commonParent = findCommonAncestor(this.anchorHElement, this.anchorVElement);
-      const parentSelector = getSelector(commonParent);
       const { offsetH, offsetV, cssRules } = this.getPlacementAndRules(commonParent);
-      const isHAndVSame = this.anchorHElement && this.anchorHElement === this.anchorVElement;
       const selector = this.getTargetSelector();
       const anchorForContext = this.anchorHElement || this.anchorVElement || this.targetElement;
       const ancestors = this.resolver.resolveAncestors(anchorForContext, this.maxTraversalDepth);
       const anchorDisplayInfo = this.getAnchorDisplayInfo(anchorForContext);
       const anchorElementDisplay = anchorDisplayInfo.display;
       const anchorDisplayNote = anchorDisplayInfo.note;
-      const contextInfo = this.getLayoutContextInfo(info, anchorForContext, ancestors);
+      const projectRoot = this.controller.getProjectRoot?.() ?? null;
+      let anyStripped = false;
+      const contextInfo = this.getLayoutContextInfo(
+        info,
+        anchorForContext,
+        ancestors,
+        projectRoot,
+        () => {
+          anyStripped = true;
+        }
+      );
       const signH = offsetH >= 0 ? "+" : "";
       const isSnappedHText = this.isSnappedH ? "Snapped" : "Free";
       const signV = offsetV >= 0 ? "+" : "";
       const isSnappedVText = this.isSnappedV ? "Snapped" : "Free";
-      const targetParentSelector = isHAndVSame ? selectorH : parentSelector;
-      const targetParentType = isHAndVSame ? "same as anchor" : "common ancestor of H and V anchors";
-      const anchorNoteStr = anchorDisplayNote ? `  - ${anchorDisplayNote}
-` : "";
-      const warningStr = contextInfo.layoutWarning ? `* ${contextInfo.layoutWarning}
-` : "";
       const text = this.buildMetadataText({
         component: info.componentName || this.targetElement.tagName.toLowerCase(),
         selector,
@@ -3605,15 +3974,17 @@ The following is NOT resolved automatically and requires your judgment:
         posAncLine: contextInfo.posAncLine,
         anchorForContextSelector: getSelector(anchorForContext),
         anchorElementDisplay: anchorElementDisplay || "block",
-        anchorNoteStr,
+        anchorNote: anchorDisplayNote || "",
         directParentLine: contextInfo.directParentLine,
-        warningStr,
+        layoutWarning: contextInfo.layoutWarning || "",
         cssRules,
         filesSection: contextInfo.filesSection,
-        targetParentSelector,
-        targetParentType
+        projectRoot,
+        anyStripped
       });
-      this.controller.copyToClipboard(text);
+      this.controller.copyToClipboard(text)?.catch((err) => {
+        console.warn("[HoverSource] Clipboard copy failed:", err);
+      });
     }
     onConfigUpdate(newConfig) {
       this.maxTraversalDepth = newConfig?.maxTraversalDepth ?? 32;
@@ -3768,11 +4139,110 @@ The following is NOT resolved automatically and requires your judgment:
 
   // src/overlay.ts
   setupVanillaMonkeyPatch();
+  var BUILTIN_FILTER_PRESETS_FALLBACK = {
+    full: {
+      component: {
+        componentName: true,
+        elementSelector: true,
+        filePath: true,
+        framework: true,
+        dimensions: true,
+        keyStyles: true,
+        parentStyles: true,
+        layoutConstraints: true,
+        sourceComments: true,
+        sourceAttributes: true
+      },
+      layer: { layerSummary: true, layer1: true, layer2: true, htmlStructure: true },
+      design: {
+        compInfo: true,
+        horizontalAnchor: true,
+        verticalAnchor: true,
+        layoutContext: true,
+        suggestedCss: true,
+        sourceFiles: true,
+        aiInstructions: true
+      }
+    },
+    "source-locate": {
+      component: {
+        componentName: true,
+        elementSelector: true,
+        filePath: true,
+        framework: true,
+        dimensions: false,
+        keyStyles: false,
+        parentStyles: false,
+        layoutConstraints: false,
+        sourceComments: false,
+        sourceAttributes: false
+      },
+      layer: { layerSummary: true, layer1: true, layer2: false, htmlStructure: false },
+      design: {
+        compInfo: true,
+        horizontalAnchor: false,
+        verticalAnchor: false,
+        layoutContext: false,
+        suggestedCss: false,
+        sourceFiles: true,
+        aiInstructions: false
+      }
+    },
+    "layout-styles": {
+      component: {
+        componentName: true,
+        elementSelector: true,
+        filePath: true,
+        framework: false,
+        dimensions: true,
+        keyStyles: true,
+        parentStyles: true,
+        layoutConstraints: true,
+        sourceComments: false,
+        sourceAttributes: false
+      },
+      layer: { layerSummary: true, layer1: true, layer2: true, htmlStructure: true },
+      design: {
+        compInfo: true,
+        horizontalAnchor: true,
+        verticalAnchor: true,
+        layoutContext: true,
+        suggestedCss: true,
+        sourceFiles: false,
+        aiInstructions: false
+      }
+    },
+    minimal: {
+      component: {
+        componentName: true,
+        elementSelector: true,
+        filePath: true,
+        framework: false,
+        dimensions: false,
+        keyStyles: false,
+        parentStyles: false,
+        layoutConstraints: false,
+        sourceComments: false,
+        sourceAttributes: false
+      },
+      layer: { layerSummary: true, layer1: false, layer2: false, htmlStructure: false },
+      design: {
+        compInfo: true,
+        horizontalAnchor: false,
+        verticalAnchor: false,
+        layoutContext: false,
+        suggestedCss: false,
+        sourceFiles: true,
+        aiInstructions: false
+      }
+    }
+  };
   var OverlayEngine = class _OverlayEngine {
     static launchEpoch = 0;
     static activeInstance = null;
     static activeLaunchPromise = null;
     config = null;
+    currentProject = null;
     shadowHost = null;
     shadowRoot = null;
     container = null;
@@ -3781,6 +4251,16 @@ The following is NOT resolved automatically and requires your judgment:
     filterPanel = null;
     isFilterPanelVisible = false;
     currentMetadataTypeIndex = 0;
+    filterSaveTarget = "local";
+    filterPresetsCatalog = null;
+    isSaveFilterPresetOpen = false;
+    savePresetError = null;
+    filterSaveError = null;
+    filterSaveWarning = null;
+    retryLastFilterSave = null;
+    configSaveSeq = 0;
+    pendingSaveCount = 0;
+    activeDragCleanup = null;
     parentHighlightElements = [];
     uiVisible = true;
     isFrozen = false;
@@ -3892,18 +4372,49 @@ The following is NOT resolved automatically and requires your judgment:
     }
     handleConfigUpdate(newConfig) {
       console.log("[HoverSource] Live reloading config...", newConfig);
-      this.config = newConfig;
+      if (this.pendingSaveCount === 0) {
+        ++this.configSaveSeq;
+        this.filterSaveError = null;
+        this.filterSaveWarning = null;
+        this.retryLastFilterSave = null;
+        this.config = newConfig;
+      }
       const oldStyle = this.shadowRoot?.getElementById?.("hoversource-styles") ?? this.shadowRoot?.querySelector("#hoversource-styles") ?? document.getElementById("hoversource-styles");
       if (oldStyle)
         oldStyle.remove();
       this.initStyles();
-      this.activeMode.onConfigUpdate(newConfig);
+      this.activeMode.onConfigUpdate(this.config);
+      if (this.isFilterPanelVisible || this.filterPresetsCatalog !== null) {
+        void this.refreshFilterPresets();
+      }
+      if (this.isFilterPanelVisible) {
+        this.renderFilterPanel();
+      }
+    }
+    async refreshFilterPresets() {
+      try {
+        const data = await companionRequestJson("/filter-presets", {
+          timeoutMs: 1500,
+          signal: this.launchAbortController?.signal
+        });
+        if (data?.presets && typeof data.presets === "object") {
+          this.filterPresetsCatalog = {
+            presets: data.presets,
+            sources: data.sources && typeof data.sources === "object" ? data.sources : {}
+          };
+          if (this.isFilterPanelVisible) {
+            this.renderFilterPanel();
+          }
+        }
+      } catch {
+      }
     }
     async loadConfig(timeoutMs = 2e3, signal) {
       try {
         const data = await companionRequestJson("/config", { timeoutMs, signal });
         if (data?.config) {
           this.config = data.config;
+          this.currentProject = typeof data.currentProject === "string" && data.currentProject.trim().length > 0 ? data.currentProject.trim() : null;
           console.log("[HoverSource] Configuration loaded from companion server:", this.config);
           return;
         }
@@ -4199,6 +4710,8 @@ The following is NOT resolved automatically and requires your judgment:
       .hoversource-config-panel {
         position: fixed;
         width: 280px;
+        max-height: calc(100vh - 24px);
+        overflow-y: auto;
         background: ${colors.tooltipBg};
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
@@ -4216,10 +4729,16 @@ The following is NOT resolved automatically and requires your judgment:
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 6px;
         margin-bottom: 8px;
         border-bottom: 1px solid ${colors.borderSep};
         padding-bottom: 4px;
         cursor: move;
+      }
+      .hs-header-actions {
+        display: flex;
+        align-items: center;
+        gap: 4px;
       }
       .hoversource-config-panel .nav-btn {
         background: ${colors.navBg};
@@ -4290,6 +4809,60 @@ The following is NOT resolved automatically and requires your judgment:
         accent-color: ${colors.accent};
         width: 12px;
         height: 12px;
+      }
+      .hs-preset-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 8px;
+      }
+      .hs-preset-select,
+      .hs-preset-input {
+        flex: 1;
+        min-width: 0;
+        background: ${colors.navBg};
+        border: 1px solid ${colors.borderSep};
+        color: ${colors.tooltipText};
+        border-radius: 4px;
+        padding: 3px 6px;
+        font-size: 10.5px;
+        font-family: inherit;
+        outline: none;
+      }
+      .hs-preset-select option {
+        background: ${isLightTheme ? "#ffffff" : "#111827"};
+        color: ${colors.tooltipText};
+      }
+      .hs-save-preset-form {
+        margin-bottom: 8px;
+        padding: 7px 8px;
+        border: 1px solid ${colors.borderSep};
+        background: ${colors.stackBg};
+        border-radius: 6px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .hs-save-preset-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .hs-save-status-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 6px;
+      }
+      .hs-save-preset-error {
+        font-size: 9.5px;
+        color: #ef4444;
+      }
+      .hs-save-preset-warn {
+        font-size: 9.5px;
+        color: #f59e0b;
+        margin-top: 6px;
       }
     `;
       if (this.shadowRoot) {
@@ -4373,14 +4946,26 @@ The following is NOT resolved automatically and requires your judgment:
       }
     }
     handleKeyDown = (e) => {
-      const shortcuts = this.config?.shortcuts;
-      if (matchShortcut(e, shortcuts?.toggleFilterPanel ?? DEFAULT_SHORTCUTS.toggleFilterPanel)) {
+      const shortcuts = this.config?.shortcuts ?? DEFAULT_SHORTCUTS;
+      if (matchShortcut(e, shortcuts.toggleFilterPanel ?? DEFAULT_SHORTCUTS.toggleFilterPanel)) {
         e.preventDefault();
         this.toggleFilterPanel();
         return;
       }
-      if (!shortcuts)
-        return;
+      if (e.key === "Escape" && this.isFilterPanelVisible) {
+        if (this.isSaveFilterPresetOpen) {
+          e.preventDefault();
+          this.isSaveFilterPresetOpen = false;
+          this.savePresetError = null;
+          this.renderFilterPanel("hoversource-save-preset-btn");
+          return;
+        }
+        if (!this.isTyping(e)) {
+          e.preventDefault();
+          this.toggleFilterPanel();
+          return;
+        }
+      }
       if (matchShortcut(e, shortcuts.toggleUI ?? DEFAULT_SHORTCUTS.toggleUI)) {
         e.preventDefault();
         this.uiVisible = !this.uiVisible;
@@ -4395,6 +4980,17 @@ The following is NOT resolved automatically and requires your judgment:
         return;
       this.handleModeShortcuts(e, shortcuts);
     };
+    clampPanelCoordinates(x, y) {
+      const viewW = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1024;
+      const viewH = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 768;
+      const panelW = this.filterPanel?.offsetWidth || 280;
+      const maxX = Math.max(8, viewW - panelW - 8);
+      const maxY = Math.max(8, viewH - 64);
+      return {
+        x: Math.max(8, Math.min(x, maxX)),
+        y: Math.max(8, Math.min(y, maxY))
+      };
+    }
     toggleFilterPanel() {
       if (!this.filterPanel)
         return;
@@ -4402,9 +4998,10 @@ The following is NOT resolved automatically and requires your judgment:
       if (this.isFilterPanelVisible) {
         this.filterPanel.style.display = "block";
         const savedPos = this.config?.metadataFilter?.panelPosition;
-        if (savedPos) {
-          this.filterPanel.style.left = savedPos.x + "px";
-          this.filterPanel.style.top = savedPos.y + "px";
+        if (savedPos && typeof savedPos.x === "number" && typeof savedPos.y === "number") {
+          const clamped = this.clampPanelCoordinates(savedPos.x, savedPos.y);
+          this.filterPanel.style.left = clamped.x + "px";
+          this.filterPanel.style.top = clamped.y + "px";
           this.filterPanel.style.right = "auto";
         } else {
           this.filterPanel.style.top = "100px";
@@ -4412,13 +5009,218 @@ The following is NOT resolved automatically and requires your judgment:
           this.filterPanel.style.left = "auto";
         }
         this.renderFilterPanel();
+        void this.refreshFilterPresets();
       } else {
+        this.activeDragCleanup?.();
+        this.isSaveFilterPresetOpen = false;
+        this.savePresetError = null;
         this.filterPanel.style.display = "none";
       }
     }
-    renderFilterPanel(restoreFocusId) {
+    isAmbiguousSaveError(err) {
+      if (!(err instanceof Error))
+        return false;
+      return /timed out|timeout|abort/i.test(err.name) || /timed out|timeout|abort/i.test(err.message);
+    }
+    getEffectiveFilterPresets() {
+      if (this.filterPresetsCatalog) {
+        return this.filterPresetsCatalog;
+      }
+      const sources = {};
+      for (const key of Object.keys(BUILTIN_FILTER_PRESETS_FALLBACK)) {
+        sources[key] = "builtin";
+      }
+      return {
+        presets: BUILTIN_FILTER_PRESETS_FALLBACK,
+        sources
+      };
+    }
+    getCurrentMetadataFiltersSnapshot() {
+      const base = BUILTIN_FILTER_PRESETS_FALLBACK.full;
+      const current = this.config?.metadataFilter?.filters;
+      const out = { component: {}, layer: {}, design: {} };
+      for (const cat of ["component", "layer", "design"]) {
+        for (const field of Object.keys(base[cat])) {
+          const val = current?.[cat]?.[field];
+          out[cat][field] = val !== false;
+        }
+      }
+      return out;
+    }
+    async activateFilterPreset(presetName, target = this.filterSaveTarget) {
+      const seq = ++this.configSaveSeq;
+      this.pendingSaveCount++;
+      this.filterSaveError = null;
+      this.filterSaveWarning = null;
+      this.retryLastFilterSave = null;
+      const { presets } = this.getEffectiveFilterPresets();
+      const chosenFilters = presets[presetName];
+      if (chosenFilters) {
+        this.applyLocalConfigDelta({
+          metadataFilter: {
+            preset: presetName,
+            filters: structuredClone(chosenFilters)
+          }
+        });
+      } else {
+        this.applyLocalConfigDelta({ metadataFilter: { preset: presetName } });
+      }
+      this.isSaveFilterPresetOpen = false;
+      this.savePresetError = null;
+      if (this.isFilterPanelVisible) {
+        this.renderFilterPanel("hoversource-preset-select");
+      }
+      const tryUse = async (saveTarget) => {
+        const data = await companionRequestJson("/filter-presets/use", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: presetName, target: saveTarget })
+        });
+        if (!data?.success || !data?.config) {
+          throw new Error(data?.error || `Failed to activate filter preset (${saveTarget})`);
+        }
+        if (seq === this.configSaveSeq) {
+          this.config = data.config;
+          if (saveTarget === "global" && data.config?.metadataFilter?.preset !== presetName) {
+            this.filterSaveWarning = "Saved Global (Repo overrides)";
+          }
+        }
+        if (data.list?.presets) {
+          this.filterPresetsCatalog = {
+            presets: data.list.presets,
+            sources: data.list.sources || {}
+          };
+        }
+      };
+      try {
+        await tryUse(target);
+        if (this.isFilterPanelVisible) {
+          this.renderFilterPanel();
+        }
+      } catch (err) {
+        if (target === "local" && !this.isAmbiguousSaveError(err)) {
+          try {
+            await tryUse("global");
+            if (this.isFilterPanelVisible) {
+              this.renderFilterPanel();
+            }
+            console.warn("[HoverSource] Local filter preset activation failed; saved to global instead.");
+            return;
+          } catch (fallbackErr) {
+            console.error("[HoverSource] Failed to activate filter preset in local and global", fallbackErr);
+          }
+        } else {
+          console.error("[HoverSource] Failed to activate filter preset", err);
+        }
+        if (seq === this.configSaveSeq) {
+          this.filterSaveError = "Changes not saved";
+          this.retryLastFilterSave = () => {
+            void this.activateFilterPreset(presetName, target);
+          };
+          if (this.isFilterPanelVisible) {
+            this.renderFilterPanel();
+          }
+        }
+      } finally {
+        this.pendingSaveCount = Math.max(0, this.pendingSaveCount - 1);
+      }
+    }
+    async saveCustomFilterPreset(name, scope) {
+      const trimmed = name.trim();
+      if (!trimmed || trimmed.toLowerCase() === "custom") {
+        this.savePresetError = 'Enter a valid name (not "custom")';
+        this.renderFilterPanel();
+        return false;
+      }
+      const seq = ++this.configSaveSeq;
+      this.pendingSaveCount++;
+      this.filterSaveError = null;
+      this.filterSaveWarning = null;
+      this.retryLastFilterSave = null;
+      const snapshot = this.getCurrentMetadataFiltersSnapshot();
+      const saveAndActivate = async (targetScope) => {
+        const saveRes = await companionRequestJson("/filter-presets", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: trimmed,
+            scope: targetScope,
+            filters: snapshot
+          })
+        });
+        if (!saveRes?.success) {
+          throw new Error(saveRes?.error || `Failed to save filter preset (${targetScope})`);
+        }
+        const useRes = await companionRequestJson("/filter-presets/use", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: saveRes.name || trimmed, target: targetScope })
+        });
+        if (!useRes?.success || !useRes?.config) {
+          throw new Error(useRes?.error || `Saved preset, failed to activate (${targetScope})`);
+        }
+        if (seq === this.configSaveSeq) {
+          this.config = useRes.config;
+        }
+        if (useRes.list?.presets) {
+          this.filterPresetsCatalog = {
+            presets: useRes.list.presets,
+            sources: useRes.list.sources || {}
+          };
+        }
+      };
+      try {
+        await saveAndActivate(scope);
+      } catch (err) {
+        if (scope === "local" && !this.isAmbiguousSaveError(err)) {
+          try {
+            await saveAndActivate("global");
+            console.warn("[HoverSource] Local preset save failed; saved to global config instead.");
+          } catch (fallbackErr) {
+            this.savePresetError = fallbackErr instanceof Error ? fallbackErr.message : "Failed to save preset";
+            this.renderFilterPanel();
+            return false;
+          }
+        } else {
+          this.savePresetError = err instanceof Error ? err.message : "Failed to save preset";
+          this.renderFilterPanel();
+          return false;
+        }
+      } finally {
+        this.pendingSaveCount = Math.max(0, this.pendingSaveCount - 1);
+      }
+      this.isSaveFilterPresetOpen = false;
+      this.savePresetError = null;
+      if (this.isFilterPanelVisible) {
+        this.renderFilterPanel("hoversource-preset-select");
+      }
+      return true;
+    }
+    getSafeFilterPanelActiveElement() {
+      try {
+        return this.shadowRoot?.activeElement ?? document.activeElement ?? null;
+      } catch {
+        try {
+          return document.activeElement ?? null;
+        } catch {
+          return null;
+        }
+      }
+    }
+    renderFilterPanel(restoreFocusId, restoreFocusSelector) {
       if (!this.filterPanel)
         return;
+      let resolvedFocusSelector = restoreFocusSelector || (restoreFocusId ? `#${restoreFocusId}` : null);
+      if (!resolvedFocusSelector && this.filterPanel.childElementCount > 0) {
+        const activeEl = this.getSafeFilterPanelActiveElement();
+        if (activeEl instanceof HTMLElement && this.filterPanel.contains(activeEl)) {
+          if (activeEl.id) {
+            resolvedFocusSelector = `#${activeEl.id}`;
+          } else if (activeEl instanceof HTMLInputElement && activeEl.dataset.type && activeEl.dataset.field) {
+            resolvedFocusSelector = `input[data-type="${activeEl.dataset.type}"][data-field="${activeEl.dataset.field}"]`;
+          }
+        }
+      }
       const metadataTypes = [
         { id: "component", name: "Component Metadata" },
         { id: "layer", name: "Layer Stack Metadata" },
@@ -4515,25 +5317,260 @@ The following is NOT resolved automatically and requires your judgment:
           ["<"]
         ),
         el("div", { class: "title" }, [activeType.name]),
-        el(
-          "button",
-          {
-            type: "button",
-            class: "nav-btn",
-            id: "hoversource-next-btn",
-            "aria-label": "Next metadata category"
-          },
-          [">"]
-        )
+        el("div", { class: "hs-header-actions" }, [
+          el(
+            "button",
+            {
+              type: "button",
+              class: "nav-btn",
+              id: "hoversource-next-btn",
+              "aria-label": "Next metadata category"
+            },
+            [">"]
+          ),
+          el(
+            "button",
+            {
+              type: "button",
+              class: "nav-btn",
+              id: "hoversource-close-filter-btn",
+              "aria-label": "Close filter panel",
+              title: "Close (Esc)"
+            },
+            ["\xD7"]
+          )
+        ])
       ]);
+      const { presets, sources } = this.getEffectiveFilterPresets();
+      const presetNames = Object.keys(presets);
+      const activePresetName = this.config?.metadataFilter?.preset || "source-locate";
+      const isCustomMode = activePresetName === "custom" || !Object.prototype.hasOwnProperty.call(presets, activePresetName);
+      const presetOptions = presetNames.map((name) => {
+        const src = sources[name] || "builtin";
+        const label = src === "builtin" ? name : `${name} (${src})`;
+        const optEl = el("option", { value: name }, [label]);
+        if (optEl && !isCustomMode && activePresetName === name) {
+          optEl.selected = true;
+        }
+        return optEl;
+      }).filter((n) => n !== null);
+      if (isCustomMode) {
+        const customOpt = el("option", { value: "custom" }, ["Custom (Modified)"]);
+        if (customOpt) {
+          customOpt.selected = true;
+          presetOptions.unshift(customOpt);
+        }
+      }
+      const presetSelectEl = el(
+        "select",
+        {
+          id: "hoversource-preset-select",
+          class: "hs-preset-select",
+          "aria-label": "Metadata filter preset"
+        },
+        presetOptions
+      );
+      if (presetSelectEl) {
+        presetSelectEl.value = isCustomMode ? "custom" : activePresetName;
+      }
+      const savePresetBtnEl = isCustomMode ? el(
+        "button",
+        {
+          type: "button",
+          class: "nav-btn",
+          id: "hoversource-save-preset-btn",
+          title: "Save current custom selection as a new or overwritten preset"
+        },
+        ["Save as Preset"]
+      ) : null;
+      const presetBarEl = el(
+        "div",
+        { class: "hs-preset-bar" },
+        [presetSelectEl, savePresetBtnEl].filter((n) => n !== null)
+      );
+      let savePresetFormEl = null;
+      if (this.isSaveFilterPresetOpen) {
+        const overwriteOptions = [
+          el("option", { value: "__new__" }, ["-- Enter new preset name --"]),
+          ...presetNames.map((name) => {
+            const src = sources[name] || "builtin";
+            return el("option", { value: name }, [`Overwrite: ${name} (${src})`]);
+          })
+        ].filter((n) => n !== null);
+        const overwriteSelectEl = el(
+          "select",
+          { id: "hoversource-overwrite-select", class: "hs-preset-select" },
+          overwriteOptions
+        );
+        const nameInputEl = el("input", {
+          type: "text",
+          id: "hoversource-preset-name-input",
+          class: "hs-preset-input",
+          placeholder: "Preset name (e.g. api-debug)"
+        });
+        const scopeSelectEl = el(
+          "select",
+          {
+            id: "hoversource-save-preset-scope",
+            class: "hs-preset-select",
+            style: "flex:0 0 auto;width:82px;"
+          },
+          [
+            el("option", { value: "local" }, ["Repo"]),
+            el("option", { value: "global" }, ["Global"])
+          ].filter((n) => n !== null)
+        );
+        if (scopeSelectEl) {
+          scopeSelectEl.value = this.filterSaveTarget;
+        }
+        const confirmBtnEl = el(
+          "button",
+          { type: "button", class: "nav-btn", id: "hoversource-save-preset-confirm" },
+          ["Save"]
+        );
+        const cancelBtnEl = el(
+          "button",
+          { type: "button", class: "nav-btn", id: "hoversource-save-preset-cancel" },
+          ["Cancel"]
+        );
+        savePresetFormEl = el(
+          "div",
+          { class: "hs-save-preset-form", id: "hoversource-save-preset-form" },
+          [
+            overwriteSelectEl,
+            el("div", { class: "hs-save-preset-row" }, [nameInputEl, scopeSelectEl].filter((n) => n !== null)),
+            this.savePresetError ? el("div", { class: "hs-save-preset-error" }, [this.savePresetError]) : null,
+            el(
+              "div",
+              { class: "hs-save-preset-row", style: "justify-content:flex-end;" },
+              [cancelBtnEl, confirmBtnEl].filter((n) => n !== null)
+            )
+          ].filter((n) => n !== null)
+        );
+      }
       const tableContainerEl = el("div", { class: "table-container" }, [
         el("table", {}, rowNodes)
       ]);
+      const scopeBtnEl = el(
+        "button",
+        {
+          type: "button",
+          class: "nav-btn",
+          id: "hoversource-scope-btn",
+          title: "Choose whether filter changes persist to local .hoversourcerc or global ~/.hoversourcerc"
+        },
+        [this.filterSaveTarget === "global" ? "Global" : "Local"]
+      );
+      let saveStatusEl = null;
+      if (this.filterSaveError) {
+        saveStatusEl = el("div", { class: "hs-save-status-row" }, [
+          el(
+            "span",
+            { class: "hs-save-preset-error", id: "hoversource-save-error" },
+            [this.filterSaveError]
+          ),
+          this.retryLastFilterSave ? el(
+            "button",
+            {
+              type: "button",
+              class: "nav-btn",
+              id: "hoversource-retry-save-btn",
+              title: "Retry saving filter changes"
+            },
+            ["Retry"]
+          ) : null
+        ].filter((n) => n !== null));
+      } else if (this.filterSaveWarning) {
+        saveStatusEl = el(
+          "div",
+          { class: "hs-save-preset-warn", id: "hoversource-save-warning" },
+          [this.filterSaveWarning]
+        );
+      }
+      const footerEl = el(
+        "div",
+        {
+          class: "hoversource-config-footer",
+          style: "display:flex;align-items:center;justify-content:space-between;margin-top:8px;padding-top:6px;border-top:1px solid rgba(128,128,128,0.2);font-size:10px;"
+        },
+        [
+          el("span", { style: "opacity:0.75;" }, ["Persist Target"]),
+          scopeBtnEl
+        ]
+      );
       this.filterPanel.replaceChildren(
-        ...[headerEl, tableContainerEl].filter((n) => n !== null)
+        ...[headerEl, presetBarEl, savePresetFormEl, tableContainerEl, saveStatusEl, footerEl].filter(
+          (n) => n !== null
+        )
       );
       const prevBtn = this.filterPanel.querySelector("#hoversource-prev-btn");
       const nextBtn = this.filterPanel.querySelector("#hoversource-next-btn");
+      const closeBtn = this.filterPanel.querySelector("#hoversource-close-filter-btn");
+      const retrySaveBtn = this.filterPanel.querySelector("#hoversource-retry-save-btn");
+      const scopeBtn = this.filterPanel.querySelector("#hoversource-scope-btn");
+      const presetSelect = this.filterPanel.querySelector("#hoversource-preset-select");
+      const savePresetBtn = this.filterPanel.querySelector("#hoversource-save-preset-btn");
+      const overwriteSelect = this.filterPanel.querySelector("#hoversource-overwrite-select");
+      const nameInput = this.filterPanel.querySelector("#hoversource-preset-name-input");
+      const saveScopeSelect = this.filterPanel.querySelector("#hoversource-save-preset-scope");
+      const saveConfirmBtn = this.filterPanel.querySelector("#hoversource-save-preset-confirm");
+      const saveCancelBtn = this.filterPanel.querySelector("#hoversource-save-preset-cancel");
+      if (presetSelect) {
+        presetSelect.addEventListener("change", () => {
+          const chosen = presetSelect.value;
+          if (!chosen || chosen === "custom")
+            return;
+          void this.activateFilterPreset(chosen);
+        });
+      }
+      if (savePresetBtn) {
+        savePresetBtn.addEventListener("click", () => {
+          this.isSaveFilterPresetOpen = !this.isSaveFilterPresetOpen;
+          this.savePresetError = null;
+          this.renderFilterPanel("hoversource-save-preset-btn");
+          if (this.isSaveFilterPresetOpen) {
+            this.filterPanel?.querySelector("#hoversource-preset-name-input")?.focus();
+          }
+        });
+      }
+      if (overwriteSelect && nameInput) {
+        overwriteSelect.addEventListener("change", () => {
+          if (overwriteSelect.value === "__new__") {
+            nameInput.value = "";
+            nameInput.readOnly = false;
+            nameInput.focus();
+          } else {
+            nameInput.value = overwriteSelect.value;
+            nameInput.readOnly = true;
+          }
+        });
+      }
+      if (saveCancelBtn) {
+        saveCancelBtn.addEventListener("click", () => {
+          this.isSaveFilterPresetOpen = false;
+          this.savePresetError = null;
+          this.renderFilterPanel("hoversource-save-preset-btn");
+        });
+      }
+      if (saveConfirmBtn && nameInput) {
+        const submitPreset = () => {
+          const chosenScope = saveScopeSelect?.value === "global" ? "global" : "local";
+          const targetName = overwriteSelect && overwriteSelect.value !== "__new__" ? overwriteSelect.value : nameInput.value;
+          void this.saveCustomFilterPreset(targetName, chosenScope);
+        };
+        saveConfirmBtn.addEventListener("click", submitPreset);
+        nameInput.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            submitPreset();
+          } else if (ev.key === "Escape") {
+            ev.preventDefault();
+            this.isSaveFilterPresetOpen = false;
+            this.savePresetError = null;
+            this.renderFilterPanel("hoversource-save-preset-btn");
+          }
+        });
+      }
       if (prevBtn) {
         prevBtn.addEventListener("click", () => {
           const activeEl = this.shadowRoot?.activeElement ?? document.activeElement;
@@ -4550,6 +5587,26 @@ The following is NOT resolved automatically and requires your judgment:
           this.renderFilterPanel(shouldRestoreFocus ? "hoversource-next-btn" : void 0);
         });
       }
+      if (closeBtn) {
+        closeBtn.addEventListener("click", () => {
+          if (this.isFilterPanelVisible) {
+            this.toggleFilterPanel();
+          }
+        });
+      }
+      if (retrySaveBtn) {
+        retrySaveBtn.addEventListener("click", () => {
+          this.retryLastFilterSave?.();
+        });
+      }
+      if (scopeBtn) {
+        scopeBtn.addEventListener("click", () => {
+          const activeEl = this.shadowRoot?.activeElement ?? document.activeElement;
+          const shouldRestoreFocus = activeEl === scopeBtn;
+          this.filterSaveTarget = this.filterSaveTarget === "local" ? "global" : "local";
+          this.renderFilterPanel(shouldRestoreFocus ? "hoversource-scope-btn" : void 0);
+        });
+      }
       const rows = this.filterPanel.querySelectorAll("tr");
       rows.forEach((row) => {
         const cb = row.querySelector("input[type='checkbox']");
@@ -4564,7 +5621,7 @@ The following is NOT resolved automatically and requires your judgment:
       });
       const checkboxes = this.filterPanel.querySelectorAll("input[type='checkbox']");
       checkboxes.forEach((cb) => {
-        cb.addEventListener("change", (e) => {
+        cb.addEventListener("change", () => {
           const type = cb.dataset.type;
           const field = cb.dataset.field;
           const checked = cb.checked;
@@ -4576,21 +5633,29 @@ The following is NOT resolved automatically and requires your judgment:
               row.classList.add("hs-row-disabled");
             }
           }
+          const updatedFilters = this.getCurrentMetadataFiltersSnapshot();
+          updatedFilters[type][field] = checked;
           const delta = {
             metadataFilter: {
-              filters: {
-                [type]: {
-                  [field]: checked
-                }
-              }
+              preset: "custom",
+              filters: updatedFilters
             }
           };
-          this.saveConfig(delta);
+          const activeEl = this.shadowRoot?.activeElement ?? document.activeElement;
+          const hadCheckboxFocus = activeEl === cb;
+          this.applyLocalConfigDelta(delta);
+          if (this.isFilterPanelVisible) {
+            this.renderFilterPanel(
+              void 0,
+              hadCheckboxFocus ? `input[data-type="${type}"][data-field="${field}"]` : void 0
+            );
+          }
+          void this.saveConfig(delta);
         });
       });
       this.makePanelDraggable();
-      if (restoreFocusId) {
-        this.filterPanel.querySelector(`#${restoreFocusId}`)?.focus();
+      if (resolvedFocusSelector) {
+        this.filterPanel.querySelector(resolvedFocusSelector)?.focus();
       }
     }
     makePanelDraggable() {
@@ -4599,6 +5664,7 @@ The following is NOT resolved automatically and requires your judgment:
       const header = this.filterPanel.querySelector("#hoversource-drag-header");
       if (!header)
         return;
+      this.activeDragCleanup?.();
       let pos1 = 0, pos2 = 0, pos3 = 0, pos4 = 0;
       header.onmousedown = (e) => {
         if (e.target && (e.target.tagName.toLowerCase() === "button" || e.target.closest("button")))
@@ -4606,9 +5672,24 @@ The following is NOT resolved automatically and requires your judgment:
         e.preventDefault();
         pos3 = e.clientX;
         pos4 = e.clientY;
-        document.onmouseup = () => {
-          document.onmouseup = null;
-          document.onmousemove = null;
+        const onMouseMove = (ev) => {
+          ev.preventDefault();
+          pos1 = pos3 - ev.clientX;
+          pos2 = pos4 - ev.clientY;
+          pos3 = ev.clientX;
+          pos4 = ev.clientY;
+          if (this.filterPanel) {
+            const clamped = this.clampPanelCoordinates(
+              this.filterPanel.offsetLeft - pos1,
+              this.filterPanel.offsetTop - pos2
+            );
+            this.filterPanel.style.top = clamped.y + "px";
+            this.filterPanel.style.left = clamped.x + "px";
+            this.filterPanel.style.right = "auto";
+          }
+        };
+        const onMouseUp = () => {
+          cleanupDragListeners();
           if (this.filterPanel) {
             const delta = {
               metadataFilter: {
@@ -4618,21 +5699,20 @@ The following is NOT resolved automatically and requires your judgment:
                 }
               }
             };
-            this.saveConfig(delta);
+            void this.saveConfig(delta, "local", { silentError: true });
           }
         };
-        document.onmousemove = (ev) => {
-          ev.preventDefault();
-          pos1 = pos3 - ev.clientX;
-          pos2 = pos4 - ev.clientY;
-          pos3 = ev.clientX;
-          pos4 = ev.clientY;
-          if (this.filterPanel) {
-            this.filterPanel.style.top = this.filterPanel.offsetTop - pos2 + "px";
-            this.filterPanel.style.left = this.filterPanel.offsetLeft - pos1 + "px";
-            this.filterPanel.style.right = "auto";
+        const cleanupDragListeners = () => {
+          globalThis.removeEventListener("mousemove", onMouseMove);
+          globalThis.removeEventListener("mouseup", onMouseUp);
+          if (this.activeDragCleanup === cleanupDragListeners) {
+            this.activeDragCleanup = null;
           }
         };
+        this.activeDragCleanup?.();
+        this.activeDragCleanup = cleanupDragListeners;
+        globalThis.addEventListener("mousemove", onMouseMove);
+        globalThis.addEventListener("mouseup", onMouseUp);
       };
     }
     switchMode() {
@@ -4662,18 +5742,23 @@ The following is NOT resolved automatically and requires your judgment:
       "file",
       "image"
     ]);
-    isTyping(_e) {
-      const activeEl = this.shadowRoot?.activeElement ?? document.activeElement;
+    isTyping(e) {
+      const activeEl = this.getSafeFilterPanelActiveElement();
       if (!activeEl)
-        return false;
-      if (this.shadowRoot?.contains(activeEl))
         return false;
       const tag = activeEl.tagName.toLowerCase();
       if (tag === "input") {
         const inputType = (activeEl.type || "text").toLowerCase();
         return !_OverlayEngine.NON_TEXT_INPUT_TYPES.has(inputType);
       }
-      return tag === "textarea" || activeEl.isContentEditable === true || activeEl.hasAttribute("contenteditable") && activeEl.getAttribute("contenteditable") !== "false";
+      if (tag === "textarea")
+        return true;
+      if (tag === "select") {
+        return e.key.length === 1 && !e.altKey && !e.ctrlKey && !e.metaKey;
+      }
+      if (this.shadowRoot?.contains(activeEl))
+        return false;
+      return activeEl.isContentEditable === true || activeEl.hasAttribute("contenteditable") && activeEl.getAttribute("contenteditable") !== "false";
     }
     handlePointerOver = (e) => {
       this.ensureUI();
@@ -4896,7 +5981,7 @@ The following is NOT resolved automatically and requires your judgment:
           const copiedSpan = el(
             "span",
             { style: "color: #10b981; font-weight: bold;" },
-            ["Copied successfully for AI!"]
+            ["Copied metadata"]
           );
           if (copiedSpan) {
             hint.replaceChildren(copiedSpan);
@@ -4917,8 +6002,50 @@ The following is NOT resolved automatically and requires your judgment:
     getConfig() {
       return this.config;
     }
-    async saveConfig(newConfig) {
-      try {
+    getProjectRoot() {
+      return this.currentProject;
+    }
+    applyLocalConfigDelta(newConfig) {
+      if (!this.config || typeof this.config !== "object") {
+        this.config = {};
+      }
+      const mf = newConfig?.metadataFilter;
+      if (!mf || typeof mf !== "object")
+        return;
+      if (!this.config.metadataFilter || typeof this.config.metadataFilter !== "object") {
+        this.config.metadataFilter = {};
+      }
+      if (mf.panelPosition && typeof mf.panelPosition === "object") {
+        this.config.metadataFilter.panelPosition = {
+          ...this.config.metadataFilter.panelPosition || {},
+          ...mf.panelPosition
+        };
+      }
+      if (typeof mf.preset === "string" && mf.preset.trim().length > 0) {
+        this.config.metadataFilter.preset = mf.preset;
+      }
+      if (mf.filters && typeof mf.filters === "object") {
+        if (!this.config.metadataFilter.filters || typeof this.config.metadataFilter.filters !== "object") {
+          this.config.metadataFilter.filters = {};
+        }
+        for (const cat of Object.keys(mf.filters)) {
+          this.config.metadataFilter.filters[cat] = {
+            ...this.config.metadataFilter.filters[cat] || {},
+            ...mf.filters[cat] || {}
+          };
+        }
+      }
+    }
+    async saveConfig(newConfig, target = this.filterSaveTarget, options) {
+      const seq = ++this.configSaveSeq;
+      this.pendingSaveCount++;
+      if (!options?.silentError) {
+        this.filterSaveError = null;
+        this.filterSaveWarning = null;
+        this.retryLastFilterSave = null;
+      }
+      this.applyLocalConfigDelta(newConfig);
+      const trySave = async (saveTarget) => {
         const data = await companionRequestJson("/config", {
           method: "POST",
           headers: {
@@ -4926,14 +6053,50 @@ The following is NOT resolved automatically and requires your judgment:
           },
           body: JSON.stringify({
             config: newConfig,
-            target: "local"
+            target: saveTarget
           })
         });
-        if (data.success && data.config) {
+        if (!data?.success || !data?.config) {
+          throw new Error(data?.error || `Failed to save ${saveTarget} config`);
+        }
+        if (seq === this.configSaveSeq) {
           this.config = data.config;
+          if (!options?.silentError && saveTarget === "global" && newConfig?.metadataFilter?.preset === "custom" && data.config?.metadataFilter?.preset !== "custom") {
+            this.filterSaveWarning = "Saved Global (Repo overrides)";
+          }
+        }
+      };
+      try {
+        await trySave(target);
+        if (!options?.silentError && seq === this.configSaveSeq && this.filterSaveWarning && this.isFilterPanelVisible) {
+          this.renderFilterPanel();
         }
       } catch (e) {
-        console.error("[HoverSource] Failed to save config", e);
+        if (target === "local" && newConfig?.metadataFilter && !this.isAmbiguousSaveError(e)) {
+          try {
+            await trySave("global");
+            if (!options?.silentError && seq === this.configSaveSeq && this.filterSaveWarning && this.isFilterPanelVisible) {
+              this.renderFilterPanel();
+            }
+            console.warn("[HoverSource] Local config save failed; persisted metadataFilter to global config instead.");
+            return;
+          } catch (fallbackErr) {
+            console.error("[HoverSource] Failed to save config to local and global", fallbackErr);
+          }
+        } else {
+          console.error("[HoverSource] Failed to save config", e);
+        }
+        if (!options?.silentError && seq === this.configSaveSeq) {
+          this.filterSaveError = "Changes not saved";
+          this.retryLastFilterSave = () => {
+            void this.saveConfig(newConfig, target, options);
+          };
+          if (this.isFilterPanelVisible) {
+            this.renderFilterPanel();
+          }
+        }
+      } finally {
+        this.pendingSaveCount = Math.max(0, this.pendingSaveCount - 1);
       }
     }
     isUIVisible() {
@@ -4993,6 +6156,7 @@ The following is NOT resolved automatically and requires your judgment:
       this.isDestroyed = true;
       this.launchAbortController?.abort();
       this.launchAbortController = null;
+      this.activeDragCleanup?.();
       if (this.configEventSource) {
         try {
           this.configEventSource.close();

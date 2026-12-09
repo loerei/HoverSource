@@ -419,10 +419,10 @@ describe("OverlayEngine Shadow DOM isolation & Trusted Types compliance", () => 
         // Re-entrant copyToClipboard + drawTooltip("", ...) hint preservation
         await activeEngine.copyToClipboard("first");
         const hint = shadow.querySelector(".hoversource-shortcut-hint");
-        expect(hint.textContent).toContain("Copied successfully for AI!");
+        expect(hint.textContent).toContain("Copied metadata");
         activeEngine.drawTooltip("", new PointerEvent("pointermove", { clientX: 30, clientY: 30 }));
         await activeEngine.copyToClipboard("second");
-        expect(hint.textContent).toContain("Copied successfully for AI!");
+        expect(hint.textContent).toContain("Copied metadata");
         await vi.advanceTimersByTimeAsync(1500);
         expect(hint.textContent).toBe("Original Hint");
         // Destroy during pending clipboard write prevents post-destroy mutation
@@ -641,5 +641,313 @@ describe("OverlayEngine Shadow DOM isolation & Trusted Types compliance", () => 
         expect(document.activeElement).toBe(hostTextInput);
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "c", code: "KeyC", altKey: true }));
         expect(clipboardWriteMock).toHaveBeenCalledTimes(2);
+    });
+    it("applies filterPanel checkbox unchecks optimistically to Alt+C even when POST /config fails and falls back to global target", async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal("navigator", {
+            platform: "Win32",
+            clipboard: { writeText: clipboardWriteMock },
+        });
+        const postBodies = [];
+        vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+            const parsedUrl = String(url);
+            if (parsedUrl.includes("/filter-presets/use") && init?.method === "POST") {
+                const body = JSON.parse(String(init.body));
+                postBodies.push(body);
+                return new Response(JSON.stringify({
+                    success: true,
+                    config: { metadataFilter: { preset: body.name, filters: {} } },
+                }), { status: 200 });
+            }
+            if (parsedUrl.includes("/filter-presets") && init?.method === "POST") {
+                const body = JSON.parse(String(init.body));
+                postBodies.push(body);
+                return new Response(JSON.stringify({ success: true, name: body.name, config: { metadataFilter: {} } }), { status: 200 });
+            }
+            if (parsedUrl.includes("/config") && init?.method === "POST") {
+                const body = JSON.parse(String(init.body));
+                postBodies.push(body);
+                if (body.target === "local") {
+                    return new Response(JSON.stringify({ error: "EPERM: unwritable" }), { status: 500 });
+                }
+                return new Response(JSON.stringify({ success: true, config: { metadataFilter: body.config.metadataFilter } }), { status: 200 });
+            }
+            return new Response(JSON.stringify({ config: {} }), { status: 200 });
+        }));
+        activeEngine = await OverlayEngine.launch({ configTimeoutMs: 500, domReadyTimeoutMs: 1000 });
+        expect(activeEngine).not.toBeNull();
+        const shadow = document.getElementById("hoversource-host").shadowRoot;
+        const target = document.createElement("button");
+        target.setAttribute("data-hs-source", "App.tsx:12:4");
+        target.textContent = "Action";
+        document.body.appendChild(target);
+        vi.spyOn(document, "elementsFromPoint").mockReturnValue([target]);
+        target.dispatchEvent(new PointerEvent("pointerover", { clientX: 20, clientY: 20, bubbles: true }));
+        await vi.advanceTimersByTimeAsync(60);
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", altKey: true, ctrlKey: true }));
+        const frameworkCb = shadow.querySelector('.hoversource-config-panel input[data-field="framework"]');
+        expect(frameworkCb).not.toBeNull();
+        frameworkCb.checked = false;
+        frameworkCb.dispatchEvent(new Event("change"));
+        // Synchronous Alt+C immediately after unchecking must exclude Framework
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "c", code: "KeyC", altKey: true }));
+        expect(clipboardWriteMock).toHaveBeenCalledTimes(1);
+        const copied = clipboardWriteMock.mock.calls[0][0];
+        expect(copied).toContain("Component");
+        expect(copied).not.toContain("**Framework**");
+        await vi.advanceTimersByTimeAsync(10);
+        expect(postBodies.some((b) => b.target === "local")).toBe(true);
+        expect(postBodies.some((b) => b.target === "global" && b.config?.metadataFilter?.filters?.component?.framework === false)).toBe(true);
+        // Toggle scope button from Local to Global
+        const scopeBtn = shadow.querySelector("#hoversource-scope-btn");
+        expect(scopeBtn.textContent).toBe("Local");
+        scopeBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+        const updatedScopeBtn = shadow.querySelector("#hoversource-scope-btn");
+        expect(updatedScopeBtn.textContent).toBe("Global");
+        // Manual uncheck switches preset selector to "custom" and reveals Save as Preset -> inline save flow
+        const presetSelect = shadow.querySelector("#hoversource-preset-select");
+        expect(presetSelect.value).toBe("custom");
+        const savePresetBtn = shadow.querySelector("#hoversource-save-preset-btn");
+        expect(savePresetBtn).not.toBeNull();
+        savePresetBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+        const nameInput = shadow.querySelector("#hoversource-preset-name-input");
+        expect(nameInput).not.toBeNull();
+        nameInput.value = "my-custom-filter";
+        const confirmBtn = shadow.querySelector("#hoversource-save-preset-confirm");
+        confirmBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(postBodies.some((b) => b.name === "my-custom-filter" && b.filters?.component?.framework === false)).toBe(true);
+    });
+    it("switches filter preset from Ctrl+Alt+D dropdown and sends POST /filter-presets/use", async () => {
+        vi.useFakeTimers();
+        const calls = [];
+        vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+            const parsedUrl = String(url);
+            if (parsedUrl.includes("/filter-presets/use") && init?.method === "POST") {
+                const body = JSON.parse(String(init.body));
+                calls.push({ url: parsedUrl, body });
+                return new Response(JSON.stringify({
+                    success: true,
+                    config: {
+                        metadataFilter: {
+                            preset: body.name,
+                            filters: { component: { componentName: true, filePath: true, dimensions: false } },
+                        },
+                    },
+                }), { status: 200 });
+            }
+            if (parsedUrl.includes("/filter-presets")) {
+                return new Response(JSON.stringify({
+                    presets: {
+                        full: { component: { componentName: true, dimensions: true }, layer: {}, design: {} },
+                        "source-locate": { component: { componentName: true, dimensions: false }, layer: {}, design: {} },
+                    },
+                    sources: { full: "builtin", "source-locate": "builtin" },
+                }), { status: 200 });
+            }
+            return new Response(JSON.stringify({
+                config: {
+                    metadataFilter: {
+                        preset: "full",
+                        filters: { component: { componentName: true, dimensions: true } },
+                    },
+                },
+            }), { status: 200 });
+        }));
+        activeEngine = await OverlayEngine.launch({ configTimeoutMs: 500, domReadyTimeoutMs: 1000 });
+        expect(activeEngine).not.toBeNull();
+        const shadow = document.getElementById("hoversource-host").shadowRoot;
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", altKey: true, ctrlKey: true }));
+        await vi.advanceTimersByTimeAsync(10);
+        const presetSelect = shadow.querySelector("#hoversource-preset-select");
+        expect(presetSelect.value).toBe("full");
+        presetSelect.value = "source-locate";
+        presetSelect.dispatchEvent(new Event("change"));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(calls).toHaveLength(1);
+        expect(calls[0].body).toEqual({ name: "source-locate", target: "local" });
+        expect(activeEngine.getConfig().metadataFilter.preset).toBe("source-locate");
+        expect(activeEngine.getConfig().metadataFilter.filters.component.dimensions).toBe(false);
+    });
+    it("does not fall back to global on timeout, surfaces save error, and guards overlapping responses", async () => {
+        vi.useFakeTimers();
+        const postTargets = [];
+        let resolveFirst;
+        let resolveSecond;
+        let postCall = 0;
+        vi.stubGlobal("fetch", vi.fn((url, init) => {
+            const parsedUrl = String(url);
+            if (parsedUrl.endsWith("/config") && init?.method === "POST") {
+                const body = JSON.parse(String(init.body));
+                postTargets.push({
+                    target: body.target,
+                    framework: body.config?.metadataFilter?.filters?.component?.framework,
+                });
+                postCall += 1;
+                if (postCall === 1) {
+                    return Promise.reject(new Error("Companion request timed out"));
+                }
+                if (postCall === 2) {
+                    return new Promise((res) => {
+                        resolveFirst = res;
+                    });
+                }
+                return new Promise((res) => {
+                    resolveSecond = res;
+                });
+            }
+            return Promise.resolve(new Response(JSON.stringify({
+                config: {
+                    metadataFilter: {
+                        preset: "full",
+                        filters: { component: { componentName: true, framework: true } },
+                    },
+                },
+            }), { status: 200 }));
+        }));
+        activeEngine = await OverlayEngine.launch({ configTimeoutMs: 500, domReadyTimeoutMs: 1000 });
+        expect(activeEngine).not.toBeNull();
+        const shadow = document.getElementById("hoversource-host").shadowRoot;
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", altKey: true, ctrlKey: true }));
+        await vi.advanceTimersByTimeAsync(10);
+        const frameworkCb = shadow.querySelector('.hoversource-config-panel input[data-field="framework"]');
+        frameworkCb.focus();
+        frameworkCb.checked = false;
+        frameworkCb.dispatchEvent(new Event("change"));
+        await vi.advanceTimersByTimeAsync(10);
+        // Timeout on local MUST NOT trigger fallback write to global
+        expect(postTargets).toEqual([{ target: "local", framework: false }]);
+        expect(shadow.querySelector("#hoversource-save-error")?.textContent).toBe("Changes not saved");
+        // Trigger two overlapping saves where the older response arrives AFTER the newer response
+        const firstSave = activeEngine.saveConfig({
+            metadataFilter: { preset: "custom", filters: { component: { framework: true } } },
+        });
+        const secondSave = activeEngine.saveConfig({
+            metadataFilter: { preset: "custom", filters: { component: { framework: false } } },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        resolveSecond(new Response(JSON.stringify({
+            success: true,
+            config: { metadataFilter: { preset: "custom", filters: { component: { framework: false } } } },
+        }), { status: 200 }));
+        await secondSave;
+        resolveFirst(new Response(JSON.stringify({
+            success: true,
+            config: { metadataFilter: { preset: "custom", filters: { component: { framework: true } } } },
+        }), { status: 200 }));
+        await firstSave;
+        expect(activeEngine.getConfig().metadataFilter.filters.component.framework).toBe(false);
+    });
+    it("preserves filter panel keyboard focus across live SSE handleConfigUpdate", async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+            currentProject: "D:/Projects/DemoApp",
+            config: {
+                metadataFilter: {
+                    preset: "full",
+                    filters: { component: { componentName: true, framework: true } },
+                },
+            },
+        }), { status: 200 })));
+        activeEngine = await OverlayEngine.launch({ configTimeoutMs: 500, domReadyTimeoutMs: 1000 });
+        expect(activeEngine).not.toBeNull();
+        expect(activeEngine.getProjectRoot()).toBe("D:/Projects/DemoApp");
+        const shadow = document.getElementById("hoversource-host").shadowRoot;
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", altKey: true, ctrlKey: true }));
+        await vi.advanceTimersByTimeAsync(10);
+        const frameworkCb = shadow.querySelector('.hoversource-config-panel input[data-field="framework"]');
+        frameworkCb.focus();
+        expect(shadow.activeElement).toBe(frameworkCb);
+        activeEngine.handleConfigUpdate({
+            metadataFilter: {
+                preset: "full",
+                filters: { component: { componentName: true, framework: true } },
+            },
+        });
+        const newFrameworkCb = shadow.querySelector('.hoversource-config-panel input[data-field="framework"]');
+        expect(shadow.activeElement).toBe(newFrameworkCb);
+    });
+    it("shows Retry on save error, warns when Global is overridden by Repo, clamps position, and closes via Escape or close button", async () => {
+        vi.useFakeTimers();
+        let failUse = true;
+        let useTarget = "local";
+        vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+            const parsedUrl = String(url);
+            if (parsedUrl.includes("/filter-presets/use") && init?.method === "POST") {
+                const body = JSON.parse(String(init.body));
+                useTarget = body.target;
+                if (failUse) {
+                    return new Response(JSON.stringify({ error: "disk busy" }), { status: 500 });
+                }
+                // When saving to global, simulate repo override returning "full" instead of requested preset
+                const effectivePreset = body.target === "global" ? "full" : body.name;
+                return new Response(JSON.stringify({
+                    success: true,
+                    config: {
+                        metadataFilter: {
+                            preset: effectivePreset,
+                            filters: { component: { componentName: true } },
+                        },
+                    },
+                }), { status: 200 });
+            }
+            if (parsedUrl.includes("/filter-presets")) {
+                return new Response(JSON.stringify({
+                    presets: {
+                        full: { component: { componentName: true }, layer: {}, design: {} },
+                        "source-locate": { component: { componentName: true }, layer: {}, design: {} },
+                    },
+                    sources: { full: "builtin", "source-locate": "builtin" },
+                }), { status: 200 });
+            }
+            return new Response(JSON.stringify({
+                config: {
+                    metadataFilter: {
+                        preset: "full",
+                        panelPosition: { x: 9999, y: -50 },
+                        filters: { component: { componentName: true } },
+                    },
+                },
+            }), { status: 200 });
+        }));
+        activeEngine = await OverlayEngine.launch({ configTimeoutMs: 500, domReadyTimeoutMs: 1000 });
+        expect(activeEngine).not.toBeNull();
+        const shadow = document.getElementById("hoversource-host").shadowRoot;
+        const panel = shadow.querySelector(".hoversource-config-panel");
+        // Opening clamps off-screen saved position inside viewport
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", altKey: true, ctrlKey: true }));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(Number.parseInt(panel.style.left, 10)).toBeLessThan(9999);
+        expect(Number.parseInt(panel.style.top, 10)).toBeGreaterThanOrEqual(8);
+        // Preset change fails -> shows "Changes not saved" + Retry button; clicking Retry clears error
+        const presetSelect = shadow.querySelector("#hoversource-preset-select");
+        presetSelect.value = "source-locate";
+        presetSelect.dispatchEvent(new Event("change"));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(shadow.querySelector("#hoversource-save-error")?.textContent).toBe("Changes not saved");
+        const retryBtn = shadow.querySelector("#hoversource-retry-save-btn");
+        expect(retryBtn).not.toBeNull();
+        failUse = false;
+        retryBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(shadow.querySelector("#hoversource-save-error")).toBeNull();
+        expect(useTarget).toBe("local");
+        // Switching to Global while Repo overrides surfaces warning notice
+        const scopeBtn = shadow.querySelector("#hoversource-scope-btn");
+        scopeBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+        const presetSelect2 = shadow.querySelector("#hoversource-preset-select");
+        presetSelect2.value = "source-locate";
+        presetSelect2.dispatchEvent(new Event("change"));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(useTarget).toBe("global");
+        expect(shadow.querySelector("#hoversource-save-warning")?.textContent).toBe("Saved Global (Repo overrides)");
+        // Escape closes open filter panel; reopening and clicking close button also hides it
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+        expect(panel.style.display).toBe("none");
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", altKey: true, ctrlKey: true }));
+        expect(panel.style.display).toBe("block");
+        const closeBtn = shadow.querySelector("#hoversource-close-filter-btn");
+        closeBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+        expect(panel.style.display).toBe("none");
     });
 });

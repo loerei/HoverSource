@@ -1,6 +1,19 @@
 {
   "name": "@hoversource/companion-server",
   "version": "1.1.2",
+  "description": "Local companion HTTP/SSE server for HoverSource config persistence, CSS/HTML static lookup, and dashboard hosting.",
+  "keywords": [
+    "hoversource",
+    "companion-server",
+    "devtools",
+    "inspector"
+  ],
+  "author": "loerei",
+  "license": "MIT",
+  "homepage": "https://github.com/loerei/HoverSource#readme",
+  "bugs": {
+    "url": "https://github.com/loerei/HoverSource/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/loerei/HoverSource.git",
@@ -30,7 +43,9 @@
   "scripts": {
     "build": "tsc -b",
     "clean": "tsc -b --clean",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepack": "node ../../scripts/sync-pkg-assets.mjs copy",
+    "postpack": "node ../../scripts/sync-pkg-assets.mjs clean"
   },
   "dependencies": {
     "@hoversource/client-injector": "workspace:*",

@@ -11,6 +11,7 @@ export declare class OverlayEngine implements OverlayController {
     private static activeInstance;
     private static activeLaunchPromise;
     private config;
+    private currentProject;
     shadowHost: HTMLDivElement | null;
     private shadowRoot;
     private container;
@@ -19,6 +20,16 @@ export declare class OverlayEngine implements OverlayController {
     private filterPanel;
     private isFilterPanelVisible;
     private currentMetadataTypeIndex;
+    private filterSaveTarget;
+    private filterPresetsCatalog;
+    private isSaveFilterPresetOpen;
+    private savePresetError;
+    private filterSaveError;
+    private filterSaveWarning;
+    private retryLastFilterSave;
+    private configSaveSeq;
+    private pendingSaveCount;
+    private activeDragCleanup;
     private parentHighlightElements;
     private uiVisible;
     private isFrozen;
@@ -43,6 +54,7 @@ export declare class OverlayEngine implements OverlayController {
     private init;
     private initConfigEventStream;
     private handleConfigUpdate;
+    private refreshFilterPresets;
     private loadConfig;
     private initStyles;
     private createUI;
@@ -50,7 +62,14 @@ export declare class OverlayEngine implements OverlayController {
     private initShortcuts;
     private handleModeShortcuts;
     private readonly handleKeyDown;
+    private clampPanelCoordinates;
     private toggleFilterPanel;
+    private isAmbiguousSaveError;
+    private getEffectiveFilterPresets;
+    private getCurrentMetadataFiltersSnapshot;
+    private activateFilterPreset;
+    private saveCustomFilterPreset;
+    private getSafeFilterPanelActiveElement;
     private renderFilterPanel;
     private makePanelDraggable;
     private switchMode;
@@ -70,7 +89,11 @@ export declare class OverlayEngine implements OverlayController {
     clear(): void;
     copyToClipboard(text: string): Promise<void>;
     getConfig(): any;
-    saveConfig(newConfig: any): Promise<void>;
+    getProjectRoot(): string | null;
+    private applyLocalConfigDelta;
+    saveConfig(newConfig: any, target?: "local" | "global", options?: {
+        silentError?: boolean;
+    }): Promise<void>;
     isUIVisible(): boolean;
     setFreezeMode(frozen: boolean): void;
     destroy(): void;

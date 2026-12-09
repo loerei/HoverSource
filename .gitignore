@@ -52,3 +52,7 @@ diff.patch
 
 # Test coverage
 coverage/
+
+# Copied transiently during prepack/postpack
+packages/*/LICENSE
+packages/cli/README.md

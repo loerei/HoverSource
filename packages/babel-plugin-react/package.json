@@ -1,6 +1,20 @@
 {
   "name": "@hoversource/babel-plugin-react",
   "version": "1.1.2",
+  "description": "Babel plugin that injects source file, line, and column attributes into React JSX elements for HoverSource.",
+  "keywords": [
+    "hoversource",
+    "babel-plugin",
+    "react",
+    "jsx",
+    "inspector"
+  ],
+  "author": "loerei",
+  "license": "MIT",
+  "homepage": "https://github.com/loerei/HoverSource#readme",
+  "bugs": {
+    "url": "https://github.com/loerei/HoverSource/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/loerei/HoverSource.git",
@@ -17,7 +31,9 @@
   ],
   "scripts": {
     "build": "tsc -b",
-    "clean": "tsc -b --clean"
+    "clean": "tsc -b --clean",
+    "prepack": "node ../../scripts/sync-pkg-assets.mjs copy",
+    "postpack": "node ../../scripts/sync-pkg-assets.mjs clean"
   },
   "dependencies": {
     "@babel/core": "^7.23.0"

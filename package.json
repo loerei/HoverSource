@@ -2,7 +2,17 @@
   "name": "hoversource-monorepo",
   "version": "1.0.0",
   "private": true,
-  "description": "Zero-invasive UI-to-Code inspector. Hover any element, press Alt+C, paste to your AI agent, and save 98.6% tokens for UI tasks in your giant codebase.",
+  "description": "Zero-invasive UI-to-Code inspector. Hover any element, press Alt+C, paste to your AI agent, and save 94.5% tokens for UI tasks in your giant codebase.",
+  "license": "MIT",
+  "author": "loerei",
+  "homepage": "https://github.com/loerei/HoverSource#readme",
+  "bugs": {
+    "url": "https://github.com/loerei/HoverSource/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/loerei/HoverSource.git"
+  },
   "workspaces": [
     "packages/*"
   ],

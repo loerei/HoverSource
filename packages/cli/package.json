@@ -1,6 +1,27 @@
 {
   "name": "hoversource",
   "version": "1.1.2",
+  "description": "Zero-invasive UI-to-Code inspector for web and Electron apps. Hover any element and press Alt+C to copy its source file, line/column, and CSS origin.",
+  "keywords": [
+    "hoversource",
+    "ui-to-code",
+    "inspector",
+    "devtools",
+    "react",
+    "vue",
+    "svelte",
+    "angular",
+    "electron",
+    "css",
+    "ai-coding",
+    "cli"
+  ],
+  "author": "loerei",
+  "license": "MIT",
+  "homepage": "https://github.com/loerei/HoverSource#readme",
+  "bugs": {
+    "url": "https://github.com/loerei/HoverSource/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/loerei/HoverSource.git",
@@ -20,7 +41,9 @@
   "scripts": {
     "build": "tsc -b",
     "clean": "tsc -b --clean",
-    "test": "vitest run src"
+    "test": "vitest run src",
+    "prepack": "node ../../scripts/sync-pkg-assets.mjs copy --readme",
+    "postpack": "node ../../scripts/sync-pkg-assets.mjs clean --readme"
   },
   "dependencies": {
     "@hoversource/companion-server": "workspace:*",

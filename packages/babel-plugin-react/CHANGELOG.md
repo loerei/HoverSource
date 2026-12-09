@@ -1,5 +1,9 @@
 # @hoversource/babel-plugin-react
 
+## 1.1.2
+
+No changes in this release.
+
 ## 1.1.1
 
 No changes in this release.

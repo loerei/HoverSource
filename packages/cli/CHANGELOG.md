@@ -1,5 +1,14 @@
 # hoversource
 
+## 1.1.2
+
+### Patch Changes
+
+- cc09b88: Declare `@hoversource/overlay-core` as a runtime dependency of `hoversource` and `@hoversource/companion-server` and resolve `overlay.bundle.js` via Node module resolution (`createRequire`) so global npm/pnpm installs locate the overlay bundle reliably.
+- @hoversource/client-injector@1.1.2
+  - @hoversource/companion-server@1.1.2
+  - @hoversource/overlay-core@1.1.2
+
 ## 1.1.1
 
 ### Patch Changes

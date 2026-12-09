@@ -16,8 +16,6 @@ export interface OverlayController {
     copyToClipboard(text: string): Promise<void>;
     /** Gets the active configuration */
     getConfig(): any;
-    /** Gets the normalized workspace root path returned by the companion server */
-    getProjectRoot?(): string | null;
     /** Saves configuration changes back to the project */
     saveConfig(newConfig: any): Promise<void>;
     /** Tells the engine to freeze or unfreeze global pointer events */

@@ -10,14 +10,10 @@ export declare class InspectorAdapter implements InteractionMode {
     private debounceTimer;
     private maxTraversalDepth;
     private lastPointerEvent;
-    private baseLayerStack;
-    private baseExcludedSet;
     private layerStack;
     private activeLayerIndex;
     private layerPickerEnabled;
     private layerScrollModifiers;
-    private layerRefreshRafId;
-    private pendingLayerRefreshEvent;
     activate(controller: OverlayController): void;
     deactivate(): void;
     onScroll(): void;
@@ -26,8 +22,6 @@ export declare class InspectorAdapter implements InteractionMode {
     onShortcut(command: SemanticShortcut): void;
     onConfigUpdate(newConfig: any): void;
     onUIVisibilityChanged(visible: boolean): void;
-    private cancelPendingLayerRefresh;
-    private refreshLayerStack;
     private readonly handleAltScroll;
     private resolveAndShowLayer;
     private flushResolve;
@@ -41,8 +35,6 @@ export declare class InspectorAdapter implements InteractionMode {
     private renderStaticMetadata;
     private renderDetailedTooltip;
     private renderTooltip;
-    private formatCoord;
-    private collectUniqueOriginLabels;
     private formatSelectorLabel;
     private formatParentStyles;
     private formatLayoutConstraints;

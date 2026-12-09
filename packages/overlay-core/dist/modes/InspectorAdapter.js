@@ -2,8 +2,6 @@ import { SourceResolver } from "@hoversource/source-resolver";
 import { inspectVisualContext } from "../inspector.js";
 import { companionRequestJson } from "../companionTransport.js";
 import { escapeHtml } from "../safeDom.js";
-import { collapseOverflowPairs, formatSourceLocation, prependRootHeader, } from "./formatUtils.js";
-import { filterBaseLayerStack, buildLayerStack } from "./layerHitTest.js";
 import { DEFAULT_SHORTCUTS, DEFAULT_LAYER_SCROLL_MODIFIERS, formatModifierLabel, formatShortcutLabel, isMacPlatform, matchScrollModifiers, } from "../shortcuts.js";
 export class InspectorAdapter {
     id = "inspector";
@@ -17,14 +15,10 @@ export class InspectorAdapter {
     maxTraversalDepth = 32;
     lastPointerEvent = null;
     // --- Layer Picker state ---
-    baseLayerStack = [];
-    baseExcludedSet = new Set();
     layerStack = [];
     activeLayerIndex = 0;
     layerPickerEnabled = true;
     layerScrollModifiers = { ...DEFAULT_LAYER_SCROLL_MODIFIERS };
-    layerRefreshRafId = null;
-    pendingLayerRefreshEvent = null;
     activate(controller) {
         this.controller = controller;
         const config = this.controller.getConfig();
@@ -42,12 +36,9 @@ export class InspectorAdapter {
             clearTimeout(this.debounceTimer);
             this.debounceTimer = null;
         }
-        this.cancelPendingLayerRefresh();
         this.controller.clear();
         this.currentElement = null;
         this.currentSourceInfo = null;
-        this.baseLayerStack = [];
-        this.baseExcludedSet = new Set();
         this.layerStack = [];
         this.activeLayerIndex = 0;
         window.removeEventListener("wheel", this.handleAltScroll, { capture: true });
@@ -66,13 +57,18 @@ export class InspectorAdapter {
     }
     onPointerOver(event, target) {
         this.lastPointerEvent = event;
-        this.cancelPendingLayerRefresh();
         const rawStack = document.elementsFromPoint(event.clientX, event.clientY);
-        const container = this.controller.container ?? null;
-        const shadowHost = this.controller.shadowHost ?? null;
-        this.baseLayerStack = filterBaseLayerStack(rawStack, shadowHost, container, this.maxTraversalDepth);
-        this.baseExcludedSet = new Set(rawStack);
-        this.layerStack = buildLayerStack(this.baseLayerStack, event.clientX, event.clientY, this.baseExcludedSet, shadowHost, container, this.maxTraversalDepth);
+        const container = this.controller.container;
+        const shadowHost = this.controller.shadowHost;
+        this.layerStack = rawStack.filter(el => {
+            if (el === document.documentElement || el === document.body)
+                return false;
+            if (shadowHost && (el === shadowHost || shadowHost.contains(el)))
+                return false;
+            if (container && (el === container || container.contains(el)))
+                return false;
+            return true;
+        }).slice(0, this.maxTraversalDepth);
         this.activeLayerIndex = 0;
         this.resolveAndShowLayer(this.activeLayerIndex, event);
     }
@@ -88,43 +84,13 @@ export class InspectorAdapter {
                 event.clientY < rect.top ||
                 event.clientY > rect.bottom;
             if (outside) {
-                this.cancelPendingLayerRefresh();
-                this.refreshLayerStack(event.clientX, event.clientY);
                 this.activeLayerIndex = 0;
                 this.resolveAndShowLayer(0, event);
                 return;
             }
         }
-        let tooltipRenderedInTick = false;
-        if (this.activeLayerIndex === 0) {
-            if (typeof globalThis.requestAnimationFrame === "function") {
-                this.pendingLayerRefreshEvent = event;
-                if (this.layerRefreshRafId === null) {
-                    this.layerRefreshRafId = globalThis.requestAnimationFrame(() => {
-                        this.layerRefreshRafId = null;
-                        const pendingEvent = this.pendingLayerRefreshEvent;
-                        this.pendingLayerRefreshEvent = null;
-                        if (!pendingEvent || this.activeLayerIndex !== 0)
-                            return;
-                        if (this.refreshLayerStack(pendingEvent.clientX, pendingEvent.clientY) &&
-                            this.currentSourceInfo &&
-                            this.controller.isUIVisible()) {
-                            this.renderTooltip(pendingEvent);
-                        }
-                    });
-                }
-            }
-            else if (this.refreshLayerStack(event.clientX, event.clientY) &&
-                this.currentSourceInfo &&
-                this.controller.isUIVisible()) {
-                this.renderTooltip(event);
-                tooltipRenderedInTick = true;
-            }
-        }
         if (this.currentSourceInfo && this.controller.isUIVisible()) {
-            if (!tooltipRenderedInTick) {
-                this.controller.drawTooltip("", event);
-            }
+            this.controller.drawTooltip("", event);
             const tooltipBox = this.controller.tooltipBox;
             if (tooltipBox && this.currentSourceInfo.visualContext) {
                 const parentItems = tooltipBox.querySelectorAll(".hoversource-parent-item");
@@ -197,38 +163,9 @@ export class InspectorAdapter {
     }
     onUIVisibilityChanged(visible) {
     }
-    cancelPendingLayerRefresh() {
-        if (this.layerRefreshRafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
-            globalThis.cancelAnimationFrame(this.layerRefreshRafId);
-        }
-        this.layerRefreshRafId = null;
-        this.pendingLayerRefreshEvent = null;
-    }
-    refreshLayerStack(x, y) {
-        if (!this.layerPickerEnabled ||
-            this.isFrozen ||
-            this.baseLayerStack.length === 0 ||
-            !Number.isFinite(x) ||
-            !Number.isFinite(y)) {
-            return false;
-        }
-        const container = this.controller.container ?? null;
-        const shadowHost = this.controller.shadowHost ?? null;
-        const nextStack = buildLayerStack(this.baseLayerStack, x, y, this.baseExcludedSet, shadowHost, container, this.maxTraversalDepth);
-        if (nextStack.length === this.layerStack.length &&
-            nextStack.every((el, idx) => el === this.layerStack[idx])) {
-            return false;
-        }
-        this.layerStack = nextStack;
-        return true;
-    }
     handleAltScroll = (e) => {
         if (!matchScrollModifiers(e, this.layerScrollModifiers))
             return;
-        if (this.activeLayerIndex === 0) {
-            this.cancelPendingLayerRefresh();
-            this.refreshLayerStack(e.clientX, e.clientY);
-        }
         if (this.layerStack.length === 0)
             return;
         e.preventDefault();
@@ -702,89 +639,59 @@ export class InspectorAdapter {
             });
         }
     }
-    formatCoord(rawPath, line, column, projectRoot, onStripped) {
-        const res = formatSourceLocation(rawPath, line, column, projectRoot);
-        if (res.stripped)
-            onStripped();
-        return res.text;
-    }
-    collectUniqueOriginLabels(classList, classOrigins, projectRoot, onStripped) {
-        if (!classOrigins)
-            return [];
-        const seen = new Set();
-        const origins = [];
-        for (const cls of classList) {
-            const origin = classOrigins[cls];
-            if (!origin?.file)
-                continue;
-            const coord = this.formatCoord(origin.file, origin.line, origin.column, projectRoot, onStripped);
-            if (!seen.has(coord)) {
-                seen.add(coord);
-                origins.push(coord);
-            }
-        }
-        return origins;
-    }
-    formatSelectorLabel(tagName, classList, classOrigins, projectRoot, onStripped) {
+    formatSelectorLabel(tagName, classList, classOrigins) {
         const classStr = classList.length > 0 ? `.${classList.join(".")}` : "";
-        const selector = `${tagName}${classStr}`;
-        const origins = this.collectUniqueOriginLabels(classList, classOrigins, projectRoot, onStripped);
-        return origins.length > 0 ? `${selector} [${origins.join(", ")}]` : selector;
+        const elementSelector = `${tagName}${classStr}`;
+        let label = `\`${elementSelector}\``;
+        if (classOrigins) {
+            const originList = [];
+            for (const cls of classList) {
+                const origin = classOrigins[cls];
+                if (origin) {
+                    originList.push(`[Source: \`${origin.file}\` (Line: \`${origin.line}\`, Column: \`${origin.column}\`)]`);
+                }
+            }
+            if (originList.length > 0) {
+                label += ` ➔ ${originList.join(" ")}`;
+            }
+        }
+        return label;
     }
-    formatParentStyles(parentEffects, classOrigins, projectRoot, onStripped, seenParentKeys) {
-        const grouped = new Map();
-        for (const fx of parentEffects) {
+    formatParentStyles(parentEffects, classOrigins) {
+        return parentEffects
+            .map((fx) => {
             const classStr = fx.classList.length > 0 ? `.${fx.classList.join(".")}` : "";
-            const selector = `${fx.tagName}${classStr}`;
-            let group = grouped.get(selector);
-            if (!group) {
-                group = { selector, classList: fx.classList, props: [] };
-                grouped.set(selector, group);
+            let originLabel = "";
+            if (classOrigins) {
+                for (const cls of fx.classList) {
+                    const origin = classOrigins[cls];
+                    if (origin) {
+                        originLabel = ` ➔ [Source: \`${origin.file}\` (Line: ${origin.line}, Column: ${origin.column})]`;
+                        break;
+                    }
+                }
             }
-            group.props.push([fx.property, fx.value]);
-        }
-        const lines = [];
-        for (const group of grouped.values()) {
-            const collapsed = collapseOverflowPairs(group.props);
-            const propText = collapsed.map(([k, v]) => `${k}: ${v}`).join("; ");
-            const origins = this.collectUniqueOriginLabels(group.classList, classOrigins, projectRoot, onStripped);
-            const originBracket = origins.length > 0 ? ` [${origins[0]}]` : "";
-            const dedupeKey = `${group.selector}${originBracket}:${propText}`;
-            if (seenParentKeys) {
-                if (seenParentKeys.has(dedupeKey))
-                    continue;
-                seenParentKeys.add(dedupeKey);
-            }
-            lines.push(`- ${group.selector}${originBracket}: ${propText}`);
-        }
-        return lines.join("\n");
+            return `  - \`${fx.tagName}${classStr}\` ➔ \`${fx.property}: ${fx.value}\`${originLabel}`;
+        })
+            .join("\n");
     }
-    formatLayoutConstraints(entries) {
-        const collapsed = collapseOverflowPairs(entries);
-        if (collapsed.length === 0)
-            return "";
-        const pairsText = collapsed.map(([k, v]) => `${k}: ${v}`).join("; ");
-        return `Layout: ${pairsText}`;
+    formatLayoutConstraints(layoutConstraints) {
+        return Object.entries(layoutConstraints)
+            .map(([k, v]) => `  - \`${k}: ${v}\``)
+            .join("\n");
     }
     formatSourceComments(comments) {
-        if (comments.length === 1 && !comments[0].includes("\n")) {
-            return `Comments: ${comments[0]}`;
-        }
-        const bulletLines = comments.map((c) => `- ${c}`).join("\n");
-        return `Comments:\n${bulletLines}`;
+        return comments
+            .map((c) => `  - \`${c}\``)
+            .join("\n");
     }
     formatSourceAttributes(rawAttributes) {
-        const pairs = Object.entries(rawAttributes).map(([k, v]) => `${k}="${v}"`);
-        return `Attrs: ${pairs.join(" ")}`;
+        return Object.entries(rawAttributes)
+            .map(([k, v]) => `  - \`${k}="${v}"\``)
+            .join("\n");
     }
-    formatElementMetadata(element, info, options) {
+    formatElementMetadata(element, info) {
         const computed = globalThis.getComputedStyle(element);
-        const projectRoot = this.controller.getProjectRoot?.() ?? null;
-        let anyStripped = false;
-        const markStripped = () => {
-            anyStripped = true;
-            options?.onPathStripped?.();
-        };
         const data = {
             framework: info.framework,
             component: info.componentName || element.tagName.toLowerCase(),
@@ -804,92 +711,67 @@ export class InspectorAdapter {
         };
         const tagName = element.tagName.toLowerCase();
         const classList = Array.from(element.classList).filter((c) => !c.startsWith("hoversource") && !c.startsWith("hs-"));
-        const selectorLabel = this.formatSelectorLabel(tagName, classList, info.staticMetadata?.classOrigins, projectRoot, markStripped);
-        const directionStr = data.styles.display === "flex" ? ` (direction: ${data.styles.flexDirection})` : "";
+        const selectorLabel = this.formatSelectorLabel(tagName, classList, info.staticMetadata?.classOrigins);
+        const directionStr = data.styles.display === "flex" ? `(direction: ${data.styles.flexDirection})` : "";
         const config = this.controller.getConfig();
         const filters = config?.metadataFilter?.filters?.component;
         const isChecked = (key) => filters ? (filters[key] !== false) : true;
         const lines = [];
-        const showComp = isChecked("componentName");
-        const showFw = isChecked("framework");
-        const showDims = isChecked("dimensions");
-        const showLayout = isChecked("layoutConstraints");
-        if (showComp && showFw && data.framework) {
-            lines.push(`Component: ${data.component} (${data.framework})`);
-        }
-        else if (showComp) {
-            lines.push(`Component: ${data.component}`);
-        }
-        else if (showFw) {
-            lines.push(`Framework: ${data.framework}`);
-        }
-        if (isChecked("filePath")) {
-            const fileText = data.file
-                ? this.formatCoord(data.file, data.line, data.column, projectRoot, markStripped)
-                : "Unknown";
-            lines.push(`File: ${fileText}`);
-        }
-        if (isChecked("elementSelector")) {
-            lines.push(`Element: ${selectorLabel}`);
-        }
-        const rawLayoutEntries = Object.entries(info.visualContext?.layoutConstraints ?? {});
-        const remainingLayoutEntries = [];
-        let clientSize;
-        let scrollSize;
-        for (const [k, v] of rawLayoutEntries) {
-            if (showDims && showLayout && k === "client-size") {
-                clientSize = String(v);
+        const addLine = (key, content) => {
+            if (isChecked(key)) {
+                lines.push(typeof content === "function" ? content() : content);
             }
-            else if (showDims && showLayout && k === "scroll-size") {
-                scrollSize = String(v);
-            }
-            else {
-                remainingLayoutEntries.push([k, String(v)]);
-            }
-        }
-        if (showDims) {
-            const sizeParts = [];
-            if (clientSize && clientSize !== data.dimensions) {
-                sizeParts.push(`client: ${clientSize}`);
-            }
-            if (scrollSize) {
-                sizeParts.push(`scroll: ${scrollSize}`);
-            }
-            const sizeSuffix = sizeParts.length > 0 ? ` (${sizeParts.join(", ")})` : "";
-            lines.push(`Size: ${data.dimensions}${sizeSuffix}`);
-        }
-        if (isChecked("keyStyles")) {
-            lines.push(`Styles: display: ${data.styles.display}${directionStr}; color: ${data.styles.color}; bg: ${data.styles.backgroundColor}; shadow: ${data.styles.boxShadow}; margin: ${data.styles.margin}; padding: ${data.styles.padding}`);
-        }
-        if (showLayout && remainingLayoutEntries.length > 0) {
-            const layoutLine = this.formatLayoutConstraints(remainingLayoutEntries);
-            if (layoutLine)
-                lines.push(layoutLine);
-        }
-        if (info.visualContext && isChecked("parentStyles") && info.visualContext.parentEffects.length > 0) {
-            const parentList = this.formatParentStyles(info.visualContext.parentEffects, info.staticMetadata?.classOrigins, projectRoot, markStripped, options?.seenParentKeys);
-            if (parentList) {
-                lines.push(`Parents:\n${parentList}`);
-            }
+        };
+        addLine("componentName", `* **Component**: \`${data.component}\``);
+        addLine("elementSelector", `* **Element**: ${selectorLabel}`);
+        addLine("filePath", () => {
+            const lineColStr = data.line ? ` (Line: ${data.line}, Column: ${data.column})` : "";
+            return `* **File Path**: \`${data.file || "Unknown"}\`${lineColStr}`;
+        });
+        addLine("framework", `* **Framework**: ${data.framework}`);
+        addLine("dimensions", `* **Dimensions**: ${data.dimensions}`);
+        addLine("keyStyles", `* **Key Styles**:
+  - Color: \`${data.styles.color}\`
+  - Background: \`${data.styles.backgroundColor}\`
+  - Box Shadow: \`${data.styles.boxShadow}\`
+  - Margin: \`${data.styles.margin}\` | Padding: \`${data.styles.padding}\`
+  - Display: \`${data.styles.display}\` ${directionStr}`);
+        if (info.visualContext) {
+            addLine("parentStyles", () => {
+                if (info.visualContext.parentEffects.length === 0)
+                    return "";
+                const parentList = this.formatParentStyles(info.visualContext.parentEffects, info.staticMetadata?.classOrigins);
+                return `* **Parent Styles**:\n${parentList}`;
+            });
+            addLine("layoutConstraints", () => {
+                if (Object.keys(info.visualContext.layoutConstraints).length === 0)
+                    return "";
+                const layoutList = this.formatLayoutConstraints(info.visualContext.layoutConstraints);
+                return `* **Layout Constraints**:\n${layoutList}`;
+            });
         }
         if (info.staticMetadata) {
-            if (isChecked("sourceComments") && info.staticMetadata.comments?.length > 0) {
-                lines.push(this.formatSourceComments(info.staticMetadata.comments));
-            }
-            if (isChecked("sourceAttributes") && info.staticMetadata.rawAttributes && Object.keys(info.staticMetadata.rawAttributes).length > 0) {
-                lines.push(this.formatSourceAttributes(info.staticMetadata.rawAttributes));
-            }
+            addLine("sourceComments", () => {
+                if (!info.staticMetadata.comments || info.staticMetadata.comments.length === 0)
+                    return "";
+                const commentList = this.formatSourceComments(info.staticMetadata.comments);
+                return `* **Source Comments**:\n${commentList}`;
+            });
+            addLine("sourceAttributes", () => {
+                if (!info.staticMetadata.rawAttributes || Object.keys(info.staticMetadata.rawAttributes).length === 0)
+                    return "";
+                const attrList = this.formatSourceAttributes(info.staticMetadata.rawAttributes);
+                return `* **Source Attributes**:\n${attrList}`;
+            });
         }
-        const body = lines.filter(Boolean).join("\n");
-        return options?.omitRootHeader ? body : prependRootHeader(body, projectRoot, anyStripped);
+        const filteredLines = lines.filter(Boolean);
+        return filteredLines.join("\n");
     }
     copyMetadata() {
         if (!this.currentSourceInfo || !this.currentElement)
             return;
         const text = this.formatElementMetadata(this.currentElement, this.currentSourceInfo);
-        this.controller.copyToClipboard(text)?.catch((err) => {
-            console.warn("[HoverSource] Clipboard copy failed:", err);
-        });
+        this.controller.copyToClipboard(text);
     }
     getElementAttributes(elNode) {
         const attrs = [];
@@ -957,14 +839,11 @@ export class InspectorAdapter {
         if (this.layerStack.length === 0)
             return;
         const config = this.controller.getConfig();
-        const projectRoot = this.controller.getProjectRoot?.() ?? null;
         const filters = config?.metadataFilter?.filters?.layer;
         const isChecked = (key) => filters ? (filters[key] !== false) : true;
-        const seenParentKeys = new Set();
-        let anyStripped = false;
-        const sections = [];
+        let text = "";
         if (isChecked("layerSummary")) {
-            sections.push(`Layers (${this.layerStack.length}, leaf->root):`);
+            text += `Found ${this.layerStack.length} layer(s), ordered from leaf (Layer 1) to root:\n\n`;
         }
         this.layerStack.forEach((el, index) => {
             const isLeaf = index === 0;
@@ -992,27 +871,18 @@ export class InspectorAdapter {
             }
             const layerNum = index + 1;
             const totalLayers = this.layerStack.length;
-            const heading = `## Layer ${layerNum}/${totalLayers}: ${info.componentName || el.tagName.toLowerCase()} (${el.tagName.toLowerCase()})`;
-            const layerBody = this.formatElementMetadata(el, info, {
-                seenParentKeys,
-                omitRootHeader: true,
-                onPathStripped: () => {
-                    anyStripped = true;
-                },
-            });
-            sections.push(layerBody ? `${heading}\n${layerBody}` : heading);
+            text += `#### Layer ${layerNum}/${totalLayers}: \`${info.componentName || el.tagName.toLowerCase()}\` (${el.tagName.toLowerCase()})\n`;
+            text += this.formatElementMetadata(el, info) + "\n\n";
         });
         if (isChecked("htmlStructure")) {
             const activeEl = this.layerStack[this.activeLayerIndex] || this.layerStack[0];
             if (activeEl) {
                 const targetElToCopy = this.getTargetHTMLToCopy(activeEl);
                 const label = targetElToCopy === activeEl ? `Layer ${this.activeLayerIndex + 1}` : `Layer ${this.activeLayerIndex + 1} with siblings`;
-                sections.push(`HTML (${label}):\n\`\`\`html\n${this.getMinifiedHTML(targetElToCopy)}\n\`\`\``);
+                text += `### Target Element HTML Structure (${label})\n`;
+                text += `\`\`\`html\n${this.getMinifiedHTML(targetElToCopy)}\n\`\`\`\n`;
             }
         }
-        const fullText = prependRootHeader(sections.join("\n\n"), projectRoot, anyStripped);
-        this.controller.copyToClipboard(fullText.trim())?.catch((err) => {
-            console.warn("[HoverSource] Clipboard copy failed:", err);
-        });
+        this.controller.copyToClipboard(text.trim());
     }
 }

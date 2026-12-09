@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from "vitest";
-import { normalizeProjectPath, startCompanionServer } from "../server.js";
+import { normalizeProjectPath, resolveOverlayBundlePath, startCompanionServer } from "../server.js";
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -1107,5 +1107,13 @@ describe("Companion Server CDP broadcast isolation and origin forwarding", () =>
       expect.stringContaining("HOVERSOURCE_CONFIG_CHANGED"),
       undefined
     );
+  });
+});
+
+describe("resolveOverlayBundlePath", () => {
+  it("resolves overlay.bundle.js via @hoversource/overlay-core dependency", () => {
+    const resolved = resolveOverlayBundlePath();
+    expect(path.basename(resolved)).toBe("overlay.bundle.js");
+    expect(fs.existsSync(resolved)).toBe(true);
   });
 });

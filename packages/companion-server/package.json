@@ -33,7 +33,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@hoversource/client-injector": "workspace:*"
+    "@hoversource/client-injector": "workspace:*",
+    "@hoversource/overlay-core": "workspace:*"
   },
   "devDependencies": {
     "vitest": "^4.1.8"

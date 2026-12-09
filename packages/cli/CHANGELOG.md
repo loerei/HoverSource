@@ -1,5 +1,14 @@
 # hoversource
 
+## 1.1.3
+
+### Patch Changes
+
+- ec22b81: Add MIT license, README, and npm package metadata across all published packages via prepack/postpack asset sync.
+- @hoversource/client-injector@1.1.3
+  - @hoversource/companion-server@1.1.3
+  - @hoversource/overlay-core@1.1.3
+
 ## 1.1.2
 
 ### Patch Changes

@@ -1,6 +1,6 @@
 {
   "name": "@hoversource/overlay-core",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "Browser-side Shadow DOM overlay bundle for HoverSource element inspection, design mode placement, and clipboard export.",
   "keywords": [
     "hoversource",

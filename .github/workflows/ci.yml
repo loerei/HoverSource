@@ -5,7 +5,7 @@ on:
     branches:
       - main
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -15,8 +15,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changeset-check:
+    name: Changeset Gate
+    if: >-
+      github.event_name == 'pull_request' &&
+      !startsWith(github.head_ref, 'changeset-release/') &&
+      !contains(github.event.pull_request.labels.*.name, 'skip-changelog')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify changeset for package source changes
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          CHANGED=$(git diff --name-only "origin/${BASE_REF}...HEAD")
+          PKG_CHANGED=$(echo "$CHANGED" | grep -E '^packages/[^/]+/(src/|package\.json|build\.js)' | grep -vE '(__tests__/|\.test\.)' || true)
+          if [ -z "$PKG_CHANGED" ]; then
+            echo "No publishable package source changes detected."
+            exit 0
+          fi
+          CHANGESET_FILES=$(echo "$CHANGED" | grep -E '^\.changeset/[^/]+\.md$' | grep -v '^\.changeset/README\.md$' || true)
+          if [ -z "$CHANGESET_FILES" ]; then
+            echo "::error::PR modifies publishable files under packages/ without a changeset. Add a .changeset/<slug>.md file targeting \"hoversource\" or apply the \"skip-changelog\" label."
+            echo "Modified package files:"
+            echo "$PKG_CHANGED"
+            exit 1
+          fi
+          echo "Changeset verified:"
+          echo "$CHANGESET_FILES"
+
   test:
     name: Test (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled')
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

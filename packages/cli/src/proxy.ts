@@ -338,7 +338,12 @@ export function startProxy(options: ProxyOptions): Promise<void> {
       responseHeader += "\r\n";
       socket.write(responseHeader);
 
-      proxySocket.write(proxyHead);
+      if (proxyHead && proxyHead.length > 0) {
+        socket.write(proxyHead);
+      }
+      if (head && head.length > 0) {
+        proxySocket.write(head);
+      }
       socket.pipe(proxySocket);
       proxySocket.pipe(socket);
     });

@@ -1,6 +1,6 @@
 {
   "name": "@hoversource/client-injector",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "description": "CDP client injector that attaches the HoverSource overlay bundle to running Electron and Chromium targets.",
   "keywords": [
     "hoversource",

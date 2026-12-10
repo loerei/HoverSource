@@ -1,5 +1,14 @@
 # hoversource
 
+## 1.1.4
+
+### Patch Changes
+
+- 9bfeda3: Fix WebSocket proxy upgrade forwarding writing `proxyHead` back to the upstream server socket instead of the client socket, which caused `WS_ERR_EXPECTED_MASK` crashes on Vite and other dev servers.
+- @hoversource/client-injector@1.1.4
+  - @hoversource/companion-server@1.1.4
+  - @hoversource/overlay-core@1.1.4
+
 ## 1.1.3
 
 ### Patch Changes

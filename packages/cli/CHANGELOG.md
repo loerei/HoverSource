@@ -1,5 +1,14 @@
 # hoversource
 
+## 1.1.5
+
+### Patch Changes
+
+- 388ec58: Allow scoped npm package paths (`@hoversource/...`), common filesystem characters (`+`, `()`, `[]`, `~`), and Unicode path segments in `validateSafePath` while continuing to reject path traversal, control characters, and shell metacharacters.
+- @hoversource/client-injector@1.1.5
+  - @hoversource/companion-server@1.1.5
+  - @hoversource/overlay-core@1.1.5
+
 ## 1.1.4
 
 ### Patch Changes

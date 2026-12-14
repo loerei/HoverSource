@@ -1,5 +1,11 @@
 # @hoversource/overlay-core
 
+## 1.1.5
+
+### Patch Changes
+
+- @hoversource/source-resolver@1.1.5
+
 ## 1.1.4
 
 ### Patch Changes

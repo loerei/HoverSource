@@ -14,6 +14,7 @@ import {
   main,
   showHelp,
   getCliVersion,
+  validateSafePath,
   type CliMainDeps,
 } from "../cli.js";
 
@@ -388,5 +389,36 @@ describe("findScriptPath", () => {
     const resolved = findScriptPath(os.tmpdir());
     expect(path.basename(resolved)).toBe("overlay.bundle.js");
     expect(fs.existsSync(resolved)).toBe(true);
+    expect(validateSafePath(resolved)).toBe(resolved);
+  });
+});
+
+describe("validateSafePath", () => {
+  it("accepts scoped npm package paths and valid filesystem characters", () => {
+    const validPaths = [
+      String.raw`C:\Users\sayus\AppData\Roaming\npm\node_modules\hoversource\node_modules\@hoversource\overlay-core\dist\overlay.bundle.js`,
+      "/usr/local/lib/node_modules/hoversource/node_modules/@hoversource/overlay-core/dist/overlay.bundle.js",
+      String.raw`C:\Users\RUNNER~1\Projects\App (v2) [dev]\+client`,
+      String.raw`D:\Dự Án\YumeShelf`,
+    ];
+
+    for (const p of validPaths) {
+      expect(validateSafePath(p)).toBe(p);
+    }
+  });
+
+  it("rejects traversal sequences, control characters, and shell metacharacters", () => {
+    const invalidPaths = [
+      String.raw`C:\Projects\..\secret`,
+      "/tmp/a/../b",
+      "C:/Projects/app;rm -rf /",
+      "C:/Projects/app$(whoami)",
+      "C:/Projects/app\nnewline",
+      "C:/Projects/app\0null",
+    ];
+
+    for (const p of invalidPaths) {
+      expect(() => validateSafePath(p)).toThrow(/Security Error/);
+    }
   });
 });

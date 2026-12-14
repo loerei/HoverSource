@@ -67,7 +67,7 @@ export function getCliVersion(): string {
 
 // Helper functions to prevent Path Injection (S8707) and Command Injection (S8701)
 export function validateSafePath(p: string): string {
-  const pathRegex = /^[a-zA-Z0-9_\-\s./\\:]+$/;
+  const pathRegex = /^[\p{L}\p{N}_\-. /\\:@+()[\]~]+$/u;
   if (p.includes("..") || !pathRegex.test(p)) {
     throw new Error(`[HoverSource] Security Error: Path contains invalid characters or traversal sequence: ${p}`);
   }
